@@ -82,7 +82,11 @@ func receiveTCP(connection net.Conn, stream tunnelClientStream) error {
 				return errors.New("received invalid close_write frame")
 			}
 			closeLocalWrite(connection)
-			return nil
+			// Keep receiving until the server finishes the RPC. Returning here
+			// lets the caller cancel the stream context before previously sent
+			// frames have reached the peer, which can truncate a half-closed TCP
+			// exchange.
+			continue
 		case *srpv1.TunnelFrame_Error:
 			return fmt.Errorf("remote tunnel error: %s", payload.Error.GetMessage())
 		default:
