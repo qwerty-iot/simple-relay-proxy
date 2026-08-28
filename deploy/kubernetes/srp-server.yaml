@@ -1,0 +1,106 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: srp-server
+  labels:
+    app.kubernetes.io/name: simple-relay-proxy
+    app.kubernetes.io/component: server
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: simple-relay-proxy
+    app.kubernetes.io/component: server
+  ports:
+    - name: grpc
+      port: 7443
+      targetPort: grpc
+      protocol: TCP
+    - name: management
+      port: 8080
+      targetPort: management
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: srp-server
+  labels:
+    app.kubernetes.io/name: simple-relay-proxy
+    app.kubernetes.io/component: server
+spec:
+  serviceName: srp-server
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: simple-relay-proxy
+      app.kubernetes.io/component: server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: simple-relay-proxy
+        app.kubernetes.io/component: server
+    spec:
+      restartPolicy: Always
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: srp-server
+          image: ghcr.io/qwerty-iot/simple-relay-proxy-server:latest
+          imagePullPolicy: Always
+          args:
+            - --grpc-listen=:7443
+            - --management-listen=:8080
+            - --tls-cert=/tls/tls.crt
+            - --tls-key=/tls/tls.key
+          ports:
+            - name: grpc
+              containerPort: 7443
+              protocol: TCP
+            - name: management
+              containerPort: 8080
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: management
+            failureThreshold: 30
+            periodSeconds: 2
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: management
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: management
+            periodSeconds: 15
+            timeoutSeconds: 2
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: srp-server-tls

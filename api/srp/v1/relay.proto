@@ -1,0 +1,133 @@
+syntax = "proto3";
+
+package srp.v1;
+
+option go_package = "github.com/qwerty-iot/simple-relay-proxy/api/srp/v1;srpv1";
+
+enum Protocol {
+  PROTOCOL_UNSPECIFIED = 0;
+  PROTOCOL_TCP = 1;
+  PROTOCOL_UDP = 2;
+}
+
+message Route {
+  string id = 1;
+  Protocol protocol = 2;
+  string bind_address = 3;
+  string target_address = 4;
+}
+
+message SessionState {
+  string session_id = 1;
+  int64 created_at_unix = 2;
+  int64 expires_at_unix = 3;
+  repeated Route routes = 4;
+  bool listener_connected = 5;
+}
+
+message CreateSessionRequest {
+  repeated Route routes = 1;
+  int64 lifetime_seconds = 2;
+}
+
+message CreateSessionResponse {
+  string connection_key = 1;
+  SessionState session = 2;
+}
+
+message ListenRequest {
+  string listener_id = 1;
+}
+
+message TunnelRequest {
+  string tunnel_id = 1;
+  Route route = 2;
+  string connector_id = 3;
+}
+
+message ListenerEvent {
+  oneof event {
+    SessionState session = 1;
+    TunnelRequest tunnel = 2;
+  }
+}
+
+message ConnectRequest {
+  string connector_id = 1;
+}
+
+message ListenerState {
+  bool connected = 1;
+}
+
+message ConnectEvent {
+  oneof event {
+    SessionState session = 1;
+    ListenerState listener = 2;
+  }
+}
+
+message StatusRequest {}
+
+message ConnectorInfo {
+  string id = 1;
+  string observed_ip = 2;
+  int64 connected_at_unix = 3;
+}
+
+message StatusResponse {
+  string session_id = 1;
+  int64 created_at_unix = 2;
+  int64 expires_at_unix = 3;
+  repeated Route routes = 4;
+  bool listener_connected = 5;
+  string listener_observed_ip = 6;
+  repeated ConnectorInfo connectors = 7;
+  uint64 active_tunnels = 8;
+  uint64 total_tunnels = 9;
+  uint64 bytes_to_target = 10;
+  uint64 bytes_to_connector = 11;
+}
+
+enum TunnelRole {
+  TUNNEL_ROLE_UNSPECIFIED = 0;
+  TUNNEL_ROLE_CONNECTOR = 1;
+  TUNNEL_ROLE_LISTENER = 2;
+}
+
+message TunnelOpen {
+  TunnelRole role = 1;
+  string tunnel_id = 2;
+  string route_id = 3;
+  string client_id = 4;
+}
+
+message TunnelReady {
+  string tunnel_id = 1;
+}
+
+message TunnelError {
+  string message = 1;
+}
+
+message TunnelFrame {
+  oneof payload {
+    TunnelOpen open = 1;
+    TunnelReady ready = 2;
+    bytes data = 3;
+    bool close_write = 4;
+    TunnelError error = 5;
+  }
+}
+
+message CloseSessionRequest {}
+message CloseSessionResponse {}
+
+service Relay {
+  rpc CreateSession(CreateSessionRequest) returns (CreateSessionResponse);
+  rpc Listen(ListenRequest) returns (stream ListenerEvent);
+  rpc Connect(ConnectRequest) returns (stream ConnectEvent);
+  rpc Status(StatusRequest) returns (StatusResponse);
+  rpc Tunnel(stream TunnelFrame) returns (stream TunnelFrame);
+  rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
+}

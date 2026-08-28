@@ -1,0 +1,7 @@
+/bin/
+/dist/
+/.tools/
+*.test
+*.out
+coverage.txt
+config.yaml
