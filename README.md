@@ -1,3 +1,9 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./srp-logo-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="./srp-logo-light.png">
+  <img alt="Simple Relay Proxy connecting two protected networks through a bidirectional relay" src="./srp-logo-light.png">
+</picture>
+
 # Simple Relay Proxy
 
 Simple Relay Proxy (SRP) makes TCP services reachable through a short-lived, outbound-only relay. It is intended for temporary support, diagnostics, and access to a service that is reachable from one machine but not from another.
@@ -56,7 +62,7 @@ srp-server \
   --tls-key /run/secrets/tls.key
 ```
 
-Expose the gRPC listener as `srp.tartabit.com:443` using a TCP-passthrough load balancer, or connect directly to `:7443`. Keep the management listener private.
+Expose the gRPC listener as `srp.qwerty-iot.com:443` using a TCP-passthrough load balancer, or connect directly to `:7443`. Keep the management listener private.
 
 For local testing only, TLS can be disabled explicitly on both ends:
 
@@ -68,7 +74,7 @@ srp-server --plaintext --grpc-listen 127.0.0.1:7443 --management-listen 127.0.0.
 
 ```bash
 srp listen \
-  --server srp.tartabit.com \
+  --server srp.qwerty-iot.com \
   --route tcp,:9443,10.100.10.10:443 \
   --route tcp,:9444,10.100.10.11:443 \
   --lifetime 4h
@@ -88,7 +94,7 @@ Leave this process running. It uses outbound gRPC connections only; it does not 
 ### 3. Open the routes on a connector machine
 
 ```bash
-srp connect --server srp.tartabit.com --secret srp_xxxxx
+srp connect --server srp.qwerty-iot.com --secret srp_xxxxx
 ```
 
 The command validates the key and binds every configured route atomically. If one port cannot be opened, it closes the others and exits. Applications can then connect to local ports 9443 and 9444.
@@ -98,7 +104,7 @@ Using `:9443` binds all local interfaces. Prefer an explicit loopback address su
 ### 4. Inspect the session
 
 ```bash
-srp status --server srp.tartabit.com --secret srp_xxxxx
+srp status --server srp.qwerty-iot.com --secret srp_xxxxx
 ```
 
 Status reports the routes, expiration, listener availability, connected-client count, active/total tunnels, and directional byte counters. Invalid and expired keys return a nonzero exit code.
@@ -146,6 +152,8 @@ Direct TLS is the default and recommended server mode. Clients use system certif
 - `--plaintext` disables TLS entirely and should only be used on a trusted development network.
 
 For TLS termination at a load balancer, run `srp-server --plaintext` inside the trusted network and configure the load balancer to accept TLS/HTTP2 gRPC and forward plaintext HTTP/2 (h2c) to port 7443. Clients still use normal TLS to the public hostname and do **not** set `--plaintext`. Ordinary HTTP/1 reverse proxies are not sufficient because SRP uses long-lived server and bidirectional gRPC streams.
+
+The repository includes a ready-to-adapt [Traefik `IngressRoute` example](deploy/kubernetes/traefik-example.yaml). It configures routes for an existing Traefik installation only; it does not install or modify Traefik, its CRDs, RBAC, entrypoints, Services, or load balancers.
 
 gRPC keepalive detects dead transports and helps keep idle control streams alive. Ensure any load-balancer idle timeout accommodates long-lived gRPC traffic.
 
@@ -206,13 +214,63 @@ kubectl rollout status statefulset/srp-server
 
 The container runs as UID/GID 65532 with no Linux capabilities and a read-only root filesystem. Health and readiness probes use private port 8080.
 
+### Existing Traefik configuration example
+
+The example in `deploy/kubernetes/traefik-example.yaml` assumes that Traefik already watches the SRP namespace and provides these entrypoints:
+
+- `https`: public port 443 with TLS termination.
+- `http-internal`: an internal-only HTTP listener.
+
+It routes only ``Host(`srp.qwerty-iot.com`) && PathPrefix(`/srp.v1.Relay/`)`` from the public entrypoint to `srp-server:7443` using h2c. These are the native generated gRPC paths, so the CLI needs no path option and Traefik must not strip or rewrite the prefix. Public `/`, `/lookup`, `/healthz`, and `/readyz` requests do not match this router.
+
+The second route sends the same host at `/` from `http-internal` to `srp-server:8080`. This makes the management page and its native lookup and probe paths available through the internal listener only.
+
+The supplied StatefulSet remains the portable direct-TLS deployment. For the Traefik termination model, adapt your workload so the gRPC listener uses trusted-cluster plaintext instead of mounting the certificate in `srp-server`:
+
+```yaml
+args:
+  - --grpc-listen=:7443
+  - --management-listen=:8080
+  - --plaintext
+```
+
+Do not combine `--plaintext` with `--tls-cert` or `--tls-key`. The `srp-server-tls` Secret in the example is consumed by Traefik for the public certificate; adjust the host, Secret name, namespace, ingress class, and entrypoint names before applying the sample. Clients continue to verify normal TLS at `srp.qwerty-iot.com:443` and must not use client `--plaintext`.
+
+After reviewing the sample against the existing Traefik installation, apply it in the same namespace as the `srp-server` Service:
+
+```bash
+kubectl apply -f deploy/kubernetes/traefik-example.yaml
+```
+
+For a manual routing smoke test, create a listener session against the public hostname, then use its printed key from separate terminals:
+
+```bash
+srp listen --server srp.qwerty-iot.com \
+  --route tcp,127.0.0.1:9443,127.0.0.1:9000
+
+SRP_SECRET='srp_...' srp status --server srp.qwerty-iot.com
+SRP_SECRET='srp_...' srp connect --server srp.qwerty-iot.com
+```
+
+Confirm that the public root does not render the SRP management page (with only this sample route it normally returns Traefik's 404), and query health through the internal entrypoint:
+
+```bash
+curl -i https://srp.qwerty-iot.com/
+
+INTERNAL_TRAEFIK_ADDRESS=10.0.0.20
+curl -H 'Host: srp.qwerty-iot.com' \
+  "http://${INTERNAL_TRAEFIK_ADDRESS}:8082/healthz"
+```
+
+Because Traefik terminates the client transport, management statistics normally report the Traefik peer address rather than the connector or listener's original address.
+
 To inspect management without exposing it:
 
 ```bash
 kubectl port-forward service/srp-server 8080:8080
 ```
 
-Expose Service port 7443 using a cluster-appropriate TCP-passthrough load balancer. The mounted certificate must match the public hostname.
+For the standard direct-TLS deployment, expose Service port 7443 using a cluster-appropriate TCP-passthrough load balancer. The mounted certificate must match the public hostname.
 
 The StatefulSet is intentionally fixed at one replica. Because there is no database or shared coordination, every server restart invalidates all sessions, keys, connectors, and active tunnels. The StatefulSet provides process restart behavior, not persistence or high availability.
 

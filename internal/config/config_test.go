@@ -18,7 +18,7 @@ func TestWriteAndLoadSample(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if loaded.Server != "srp.tartabit.com" || loaded.Listen.Lifetime != "4h" || len(loaded.Listen.Routes) != 2 {
+	if loaded.Server != "srp.qwerty-iot.com" || loaded.Listen.Lifetime != "4h" || len(loaded.Listen.Routes) != 2 {
 		t.Fatalf("Load() = %#v", loaded)
 	}
 	if loaded.Secret != "" || strings.Contains(Sample, "srp_") {

@@ -81,7 +81,7 @@ func TestSampleConfigCommandRefusesOverwrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "server: srp.tartabit.com") {
+	if !strings.Contains(string(data), "server: srp.qwerty-iot.com") {
 		t.Fatalf("sample config = %q", data)
 	}
 	if err := run(context.Background(), []string{"sample-config", "--output", path}, &stdout, &stderr); err == nil || !strings.Contains(err.Error(), "already exists") {

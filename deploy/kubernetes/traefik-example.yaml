@@ -1,0 +1,46 @@
+# Example configuration for an existing Traefik installation.
+#
+# This file does not install Traefik, its CRDs, RBAC, entrypoints, Services, or
+# load balancers. Review and adapt the host, Secret, ingress class, entrypoint
+# names, and namespace before applying it.
+#
+# The public router matches the native gRPC service path. Do not strip or
+# rewrite this prefix. Because Traefik terminates TLS and forwards h2c, the
+# srp-server gRPC listener must run with --plaintext on the trusted cluster
+# network. SRP clients still use normal TLS when connecting to port 443.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: srp-grpc-public
+spec:
+  ingressClassName: traefik
+  entryPoints:
+    - https
+  routes:
+    - kind: Rule
+      match: Host(`srp.qwerty-iot.com`) && PathPrefix(`/srp.v1.Relay/`)
+      services:
+        - name: srp-server
+          port: 7443
+          scheme: h2c
+  tls:
+    secretName: srp-server-tls
+---
+# The management router is intentionally bound only to the existing internal
+# entrypoint. It exposes the page, POST /lookup, /healthz, and /readyz at their
+# native paths without publishing them through the public HTTPS router.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: srp-management-internal
+spec:
+  ingressClassName: traefik
+  entryPoints:
+    - http-internal
+  routes:
+    - kind: Rule
+      match: Host(`srp.qwerty-iot.com`) && PathPrefix(`/`)
+      services:
+        - name: srp-server
+          port: 8080
+          scheme: http

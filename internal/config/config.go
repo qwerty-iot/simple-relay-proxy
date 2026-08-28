@@ -46,7 +46,7 @@ func Load(path string) (File, error) {
 
 const Sample = `# Simple Relay Proxy client configuration.
 # This file is only loaded when --config is supplied.
-server: srp.tartabit.com
+server: srp.qwerty-iot.com
 tls:
   ca_file: ""
   insecure_skip_verify: false
