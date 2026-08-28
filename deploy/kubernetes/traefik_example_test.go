@@ -78,6 +78,27 @@ func TestTraefikExample(t *testing.T) {
 	if management.Spec.TLS != nil {
 		t.Fatalf("management TLS = %#v, want no TLS on the internal HTTP entrypoint", management.Spec.TLS)
 	}
+
+	assertContainsAll(t, data,
+		"OPTION A -- h2c backend (active below)",
+		"#     - --plaintext",
+		"OPTION B -- HTTPS backend (alternative shown below)",
+		"#           scheme: https",
+		"#           serversTransport: srp-server-tls-backend",
+		"# kind: ServersTransport",
+		"#   name: srp-server-tls-backend",
+		"#   serverName: srp.qwerty-iot.com",
+		"#     - secret: srp-server-ca",
+	)
+}
+
+func assertContainsAll(t *testing.T, data []byte, values ...string) {
+	t.Helper()
+	for _, value := range values {
+		if !bytes.Contains(data, []byte(value)) {
+			t.Errorf("Traefik example does not document %q", value)
+		}
+	}
 }
 
 func requireIngressRoute(t *testing.T, documents map[string]ingressRouteDocument, name string) ingressRouteDocument {

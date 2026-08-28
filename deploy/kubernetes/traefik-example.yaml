@@ -5,9 +5,37 @@
 # names, and namespace before applying it.
 #
 # The public router matches the native gRPC service path. Do not strip or
-# rewrite this prefix. Because Traefik terminates TLS and forwards h2c, the
-# srp-server gRPC listener must run with --plaintext on the trusted cluster
-# network. SRP clients still use normal TLS when connecting to port 443.
+# rewrite this prefix. Choose exactly one backend mode before applying:
+#
+# OPTION A -- h2c backend (active below)
+# Traefik terminates public TLS and forwards plaintext HTTP/2 inside the trusted
+# cluster network. Replace the srp-server container arguments with:
+#
+#   args:
+#     - --grpc-listen=:7443
+#     - --management-listen=:8080
+#     - --plaintext
+#
+# Remove --tls-cert and --tls-key from the srp-server arguments. Do not combine
+# those flags with --plaintext.
+#
+# OPTION B -- HTTPS backend (alternative shown below)
+# Traefik terminates public TLS and opens a second verified TLS connection to
+# srp-server. Keep the standard srp-server --tls-cert and --tls-key arguments.
+# Replace the active service block below with:
+#
+#       services:
+#         - name: srp-server
+#           port: 7443
+#           scheme: https
+#           serversTransport: srp-server-tls-backend
+#
+# Then uncomment and adapt the ServersTransport example at the end of this
+# file. Never use scheme: h2c with a TLS-enabled srp-server; that mismatch
+# produces an HTTP 500 without a gRPC content type.
+#
+# In both modes, SRP clients use normal TLS when connecting to public port 443
+# and must not set client --plaintext.
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
@@ -44,3 +72,23 @@ spec:
         - name: srp-server
           port: 8080
           scheme: http
+
+# OPTION B ONLY -- HTTPS backend transport.
+#
+# Uncomment this document and reference it from the public service block as
+# shown above. The serverName must be present in the srp-server certificate's
+# SANs. A certificate issued by a public CA needs no rootCAs entry.
+#
+# For a private CA, create a separate Secret containing the CA certificate in
+# ca.crt (or tls.ca), then add this to spec:
+#
+#   rootCAs:
+#     - secret: srp-server-ca
+#
+# ---
+# apiVersion: traefik.io/v1alpha1
+# kind: ServersTransport
+# metadata:
+#   name: srp-server-tls-backend
+# spec:
+#   serverName: srp.qwerty-iot.com
