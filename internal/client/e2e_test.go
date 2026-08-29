@@ -16,6 +16,7 @@ import (
 	srpv1 "github.com/qwerty-iot/simple-relay-proxy/api/srp/v1"
 	clientconfig "github.com/qwerty-iot/simple-relay-proxy/internal/config"
 	"github.com/qwerty-iot/simple-relay-proxy/internal/relay"
+	"github.com/qwerty-iot/simple-relay-proxy/internal/version"
 	"google.golang.org/grpc"
 )
 
@@ -60,7 +61,7 @@ func TestEndToEndTCPRelayAndHalfClose(t *testing.T) {
 	secret := match[1]
 	eventuallyClient(t, 5*time.Second, func() bool {
 		statusResponse, err := manager.SnapshotBySecret(secret)
-		return err == nil && statusResponse.GetListenerConnected()
+		return err == nil && statusResponse.GetListenerConnected() && statusResponse.GetListenerVersion() == version.Version
 	})
 
 	connectorContext, cancelConnector := context.WithCancel(context.Background())
@@ -118,6 +119,7 @@ func TestEndToEndTCPRelayAndHalfClose(t *testing.T) {
 		statusResponse, err := GetStatus(context.Background(), relayAddress, secret, TransportConfig{Plaintext: true})
 		return err == nil && statusResponse.GetTotalTunnels() == 2 &&
 			statusResponse.GetActiveTunnels() == 0 &&
+			len(statusResponse.GetConnectors()) == 1 && statusResponse.GetConnectors()[0].GetClientVersion() == version.Version &&
 			statusResponse.GetBytesToTarget() == uint64(len(payload)) &&
 			statusResponse.GetBytesToConnector() == uint64(len(payload))
 	})

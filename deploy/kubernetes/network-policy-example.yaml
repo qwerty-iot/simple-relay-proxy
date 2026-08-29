@@ -1,0 +1,31 @@
+# Example ingress isolation for an SRP namespace. Adapt both selectors to the
+# labels on your Traefik installation before applying. The policy intentionally
+# has no broad namespace or IP fallback.
+#
+# Some CNIs enforce NetworkPolicy against kubelet probe traffic. Verify the
+# management probes after applying and add the narrow node/ipBlock rule your
+# cluster requires, if any.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: srp-server-from-traefik
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: simple-relay-proxy
+      app.kubernetes.io/component: server
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - port: 7443
+          protocol: TCP
+        - port: 8080
+          protocol: TCP

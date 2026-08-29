@@ -40,6 +40,8 @@ spec:
         app.kubernetes.io/name: simple-relay-proxy
         app.kubernetes.io/component: server
     spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
       restartPolicy: Always
       terminationGracePeriodSeconds: 15
       securityContext:
@@ -47,17 +49,23 @@ spec:
         runAsUser: 65532
         runAsGroup: 65532
         fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
       containers:
         - name: srp-server
-          image: ghcr.io/qwerty-iot/simple-relay-proxy-server:latest
-          imagePullPolicy: Always
+          image: ghcr.io/qwerty-iot/simple-relay-proxy-server:v0.2.0
+          imagePullPolicy: IfNotPresent
           args:
             - --grpc-listen=:7443
             - --management-listen=:8080
             - --tls-cert=/tls/tls.crt
             - --tls-key=/tls/tls.key
+            - --enrollment-key-file=/enrollment/key
+            - --client-ip-mode=proxy-v2
+            # Replace this documentation CIDR with the exact Traefik pod or
+            # node CIDR observed by srp-server. The placeholder fails closed.
+            - --trusted-proxy-cidr=192.0.2.0/24
           ports:
             - name: grpc
               containerPort: 7443
@@ -91,6 +99,10 @@ spec:
               cpu: 500m
               memory: 256Mi
           securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            privileged: false
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
@@ -100,7 +112,17 @@ spec:
             - name: tls
               mountPath: /tls
               readOnly: true
+            - name: enrollment
+              mountPath: /enrollment
+              readOnly: true
       volumes:
         - name: tls
           secret:
             secretName: srp-server-tls
+            defaultMode: 0440
+        - name: enrollment
+          secret:
+            # Create this Secret out of band; do not commit the key value:
+            # kubectl create secret generic srp-server-enrollment --from-file=key=...
+            secretName: srp-server-enrollment
+            defaultMode: 0440

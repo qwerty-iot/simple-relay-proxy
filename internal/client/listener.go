@@ -12,6 +12,7 @@ import (
 
 	srpv1 "github.com/qwerty-iot/simple-relay-proxy/api/srp/v1"
 	clientconfig "github.com/qwerty-iot/simple-relay-proxy/internal/config"
+	"github.com/qwerty-iot/simple-relay-proxy/internal/version"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -92,10 +93,14 @@ func RunListener(ctx context.Context, options ListenerOptions) error {
 	}()
 
 	backoff := 250 * time.Millisecond
+	connectorEvidence := make(map[string]connectorEvidenceState)
 	for {
-		stream, streamErr := api.Listen(authenticated, &srpv1.ListenRequest{ListenerId: listenerID})
+		stream, streamErr := api.Listen(authenticated, &srpv1.ListenRequest{
+			ListenerId:    listenerID,
+			ClientVersion: version.Version,
+		})
 		if streamErr == nil {
-			streamErr = receiveListenerEvents(ctx, stream, api, secret, listenerID, options, &tunnels)
+			streamErr = receiveListenerEvents(ctx, stream, api, secret, listenerID, options, &tunnels, connectorEvidence)
 		}
 		if ctx.Err() != nil {
 			return nil
@@ -104,7 +109,8 @@ func RunListener(ctx context.Context, options ListenerOptions) error {
 		if code == codes.Unauthenticated || code == codes.FailedPrecondition || code == codes.PermissionDenied || code == codes.AlreadyExists {
 			return fmt.Errorf("listener control stream closed: %w", streamErr)
 		}
-		options.Logger.Warn("listener control stream interrupted; reconnecting", "error", streamErr, "backoff", backoff)
+		logListenerAuditGap(options.Logger, streamErr, backoff)
+		clear(connectorEvidence)
 		select {
 		case <-time.After(backoff):
 		case <-ctx.Done():
@@ -119,6 +125,19 @@ func RunListener(ctx context.Context, options ListenerOptions) error {
 	}
 }
 
+type connectorEvidenceState struct {
+	generation uint64
+	connected  bool
+}
+
+func logListenerAuditGap(logger *slog.Logger, streamErr error, backoff time.Duration) {
+	logger.Warn("listener control stream interrupted; connector lifecycle evidence has an audit gap until the next snapshot",
+		"event", "listener.control.audit_gap",
+		"grpc_code", status.Code(streamErr).String(),
+		"backoff", backoff,
+	)
+}
+
 func receiveListenerEvents(
 	ctx context.Context,
 	stream srpv1.Relay_ListenClient,
@@ -127,6 +146,7 @@ func receiveListenerEvents(
 	listenerID string,
 	options ListenerOptions,
 	tunnels *sync.WaitGroup,
+	connectorEvidence map[string]connectorEvidenceState,
 ) error {
 	for {
 		event, err := stream.Recv()
@@ -145,8 +165,49 @@ func receiveListenerEvents(
 					options.Logger.Warn("target tunnel closed", "tunnel_id", request.GetTunnelId(), "route_id", request.GetRoute().GetId(), "error", tunnelErr)
 				}
 			}()
+		case *srpv1.ListenerEvent_Connector:
+			recordConnectorEvidence(options.Logger, payload.Connector, connectorEvidence)
 		}
 	}
+}
+
+func recordConnectorEvidence(logger *slog.Logger, state *srpv1.ConnectorState, evidence map[string]connectorEvidenceState) {
+	if state == nil || state.GetConnectorId() == "" {
+		return
+	}
+	previous, seen := evidence[state.GetConnectorId()]
+	if state.GetConnected() {
+		if seen && previous.connected && previous.generation == state.GetGeneration() {
+			return
+		}
+		event := "connector.connected"
+		message := "connector connected to relay session"
+		if seen {
+			event = "connector.reconnected"
+			message = "connector reconnected to relay session"
+		}
+		logger.Info(message,
+			"event", event,
+			"connector_id", state.GetConnectorId(),
+			"client_version", state.GetClientVersion(),
+			"observed_ip", state.GetObservedIp(),
+			"connected_at_unix", state.GetConnectedAtUnix(),
+			"generation", state.GetGeneration(),
+		)
+		evidence[state.GetConnectorId()] = connectorEvidenceState{generation: state.GetGeneration(), connected: true}
+		return
+	}
+	if seen && !previous.connected && previous.generation == state.GetGeneration() {
+		return
+	}
+	logger.Info("connector disconnected from relay session",
+		"event", "connector.disconnected",
+		"connector_id", state.GetConnectorId(),
+		"client_version", state.GetClientVersion(),
+		"observed_ip", state.GetObservedIp(),
+		"generation", state.GetGeneration(),
+	)
+	evidence[state.GetConnectorId()] = connectorEvidenceState{generation: state.GetGeneration(), connected: false}
 }
 
 func runTargetTunnel(ctx context.Context, api srpv1.RelayClient, secret, listenerID string, request *srpv1.TunnelRequest, dialTimeout time.Duration) error {

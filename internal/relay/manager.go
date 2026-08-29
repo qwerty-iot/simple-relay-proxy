@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,6 +29,7 @@ var (
 	ErrTunnelLimit         = errors.New("tunnel limit reached")
 	ErrTunnelMissing       = errors.New("tunnel was not found")
 	ErrTunnelAttached      = errors.New("tunnel listener is already attached")
+	ErrSessionByteLimit    = errors.New("session transfer quota exceeded")
 )
 
 type Limits struct {
@@ -39,21 +41,35 @@ type Limits struct {
 }
 
 type ManagerConfig struct {
-	DefaultLifetime   time.Duration
-	MinLifetime       time.Duration
-	MaxLifetime       time.Duration
-	ReconnectGrace    time.Duration
-	TunnelOpenTimeout time.Duration
-	Limits            Limits
+	DefaultLifetime             time.Duration
+	MinLifetime                 time.Duration
+	MaxLifetime                 time.Duration
+	ReconnectGrace              time.Duration
+	TunnelOpenTimeout           time.Duration
+	ListenerActivationTimeout   time.Duration
+	TunnelIdleTimeout           time.Duration
+	SessionCreateLimitPerSource int
+	SessionCreateWindow         time.Duration
+	SessionByteLimit            uint64
+	SourceBlockDuration         time.Duration
+	MaxSourceRecords            int
+	Limits                      Limits
 }
 
 func DefaultManagerConfig() ManagerConfig {
 	return ManagerConfig{
-		DefaultLifetime:   4 * time.Hour,
-		MinLifetime:       time.Minute,
-		MaxLifetime:       24 * time.Hour,
-		ReconnectGrace:    30 * time.Second,
-		TunnelOpenTimeout: 15 * time.Second,
+		DefaultLifetime:             4 * time.Hour,
+		MinLifetime:                 time.Minute,
+		MaxLifetime:                 24 * time.Hour,
+		ReconnectGrace:              30 * time.Second,
+		TunnelOpenTimeout:           15 * time.Second,
+		ListenerActivationTimeout:   5 * time.Minute,
+		TunnelIdleTimeout:           30 * time.Minute,
+		SessionCreateLimitPerSource: 5,
+		SessionCreateWindow:         time.Minute,
+		SessionByteLimit:            10 * 1024 * 1024 * 1024,
+		SourceBlockDuration:         time.Hour,
+		MaxSourceRecords:            65_536,
 		Limits: Limits{
 			MaxSessions:             1000,
 			MaxRoutesPerSession:     16,
@@ -68,8 +84,16 @@ func (c ManagerConfig) validate() error {
 	if c.DefaultLifetime < c.MinLifetime || c.DefaultLifetime > c.MaxLifetime {
 		return errors.New("default lifetime must be within the configured lifetime bounds")
 	}
-	if c.MinLifetime <= 0 || c.MaxLifetime <= 0 || c.ReconnectGrace < 0 || c.TunnelOpenTimeout <= 0 {
+	if c.MinLifetime <= 0 || c.MaxLifetime <= 0 || c.ReconnectGrace < 0 || c.TunnelOpenTimeout <= 0 ||
+		c.ListenerActivationTimeout < 0 || c.TunnelIdleTimeout < 0 || c.SessionCreateWindow < 0 ||
+		c.SourceBlockDuration < 0 || c.SessionCreateLimitPerSource < 0 {
 		return errors.New("duration settings are invalid")
+	}
+	if c.SessionCreateLimitPerSource > 0 && c.SessionCreateWindow == 0 {
+		return errors.New("session creation window must be positive when rate limiting is enabled")
+	}
+	if c.MaxSourceRecords <= 0 {
+		return errors.New("maximum source records must be greater than zero")
 	}
 	if c.Limits.MaxSessions <= 0 || c.Limits.MaxRoutesPerSession <= 0 ||
 		c.Limits.MaxConnectorsPerSession <= 0 || c.Limits.MaxTunnelsPerSession <= 0 ||
@@ -80,12 +104,14 @@ func (c ManagerConfig) validate() error {
 }
 
 type Manager struct {
-	mu                  sync.RWMutex
-	config              ManagerConfig
-	logger              *slog.Logger
-	sessions            map[[32]byte]*Session
-	activeGlobalTunnels int
-	closed              bool
+	mu                       sync.RWMutex
+	config                   ManagerConfig
+	logger                   *slog.Logger
+	sourceGuard              *sourceGuard
+	sessions                 map[[32]byte]*Session
+	activeGlobalTunnels      int
+	pendingGlobalTunnelOpens int
+	closed                   bool
 }
 
 type Session struct {
@@ -95,6 +121,7 @@ type Session struct {
 	id        string
 	created   time.Time
 	expires   time.Time
+	creatorIP string
 	routes    []*srpv1.Route
 	routeByID map[string]*srpv1.Route
 
@@ -103,15 +130,22 @@ type Session struct {
 	closed bool
 	reason string
 
-	expiryTimer *time.Timer
-	listener    *listenerPresence
-	connectors  map[string]*connectorPresence
-	tunnels     map[string]*Tunnel
+	expiryTimer         *time.Timer
+	activationTimer     *time.Timer
+	activationDeadline  time.Time
+	activated           bool
+	listener            *listenerPresence
+	connectors          map[string]*connectorPresence
+	connectorGeneration uint64
+	tunnels             map[string]*Tunnel
+	pendingTunnelOpens  int
 
 	activeTunnels    atomic.Uint64
 	totalTunnels     atomic.Uint64
 	bytesToTarget    atomic.Uint64
 	bytesToConnector atomic.Uint64
+	bytesTotal       atomic.Uint64
+	quotaOnce        sync.Once
 }
 
 type closeSignal struct {
@@ -128,18 +162,21 @@ func (s *closeSignal) Close() {
 }
 
 type listenerPresence struct {
-	id         string
-	ip         string
-	generation uint64
-	connected  bool
-	events     chan *srpv1.ListenerEvent
-	stop       closeSignal
-	graceTimer *time.Timer
+	id              string
+	ip              string
+	version         string
+	generation      uint64
+	connected       bool
+	tunnelEvents    chan *srpv1.ListenerEvent
+	connectorEvents chan *srpv1.ListenerEvent
+	stop            closeSignal
+	graceTimer      *time.Timer
 }
 
 type connectorPresence struct {
 	id          string
 	ip          string
+	version     string
 	connectedAt time.Time
 	generation  uint64
 	events      chan *srpv1.ConnectEvent
@@ -147,17 +184,20 @@ type connectorPresence struct {
 }
 
 type ListenerSubscription struct {
-	Session    *Session
-	Events     <-chan *srpv1.ListenerEvent
-	Stopped    <-chan struct{}
-	Generation uint64
+	Session         *Session
+	Events          <-chan *srpv1.ListenerEvent
+	ConnectorEvents <-chan *srpv1.ListenerEvent
+	Stopped         <-chan struct{}
+	Generation      uint64
+	ClientVersion   string
 }
 
 type ConnectorSubscription struct {
-	Session    *Session
-	Events     <-chan *srpv1.ConnectEvent
-	Stopped    <-chan struct{}
-	Generation uint64
+	Session       *Session
+	Events        <-chan *srpv1.ConnectEvent
+	Stopped       <-chan struct{}
+	Generation    uint64
+	ClientVersion string
 }
 
 type Tunnel struct {
@@ -172,21 +212,37 @@ type Tunnel struct {
 	paired closeSignal
 	done   closeSignal
 	finish sync.Once
+	idle   sync.Once
+
+	lastActivity atomic.Int64
 
 	listenerStream srpv1.Relay_TunnelServer
 }
 
 func NewManager(config ManagerConfig, logger *slog.Logger) (*Manager, error) {
+	if config.MaxSourceRecords == 0 {
+		config.MaxSourceRecords = DefaultManagerConfig().MaxSourceRecords
+	}
 	if err := config.validate(); err != nil {
 		return nil, err
 	}
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(discardWriter{}, nil))
 	}
+	guard, err := newSourceGuard(
+		config.SessionCreateLimitPerSource,
+		config.SessionCreateWindow,
+		config.SourceBlockDuration,
+		config.MaxSourceRecords,
+	)
+	if err != nil {
+		return nil, err
+	}
 	return &Manager{
-		config:   config,
-		logger:   logger,
-		sessions: make(map[[32]byte]*Session),
+		config:      config,
+		logger:      logger,
+		sourceGuard: guard,
+		sessions:    make(map[[32]byte]*Session),
 	}, nil
 }
 
@@ -216,6 +272,10 @@ func randomID(prefix string, size int) (string, error) {
 }
 
 func (m *Manager) CreateSession(routes []*srpv1.Route, lifetime time.Duration) (string, *Session, error) {
+	return m.CreateSessionFromSource(routes, lifetime, "")
+}
+
+func (m *Manager) CreateSessionFromSource(routes []*srpv1.Route, lifetime time.Duration, sourceIP string) (string, *Session, error) {
 	if lifetime == 0 {
 		lifetime = m.config.DefaultLifetime
 	}
@@ -250,6 +310,16 @@ func (m *Manager) CreateSession(routes []*srpv1.Route, lifetime time.Duration) (
 	if err := clientconfig.ValidateRoutes(configRoutes); err != nil {
 		return "", nil, err
 	}
+	if sourceIP != "" {
+		canonical, err := canonicalSourceIP(sourceIP)
+		if err != nil {
+			return "", nil, err
+		}
+		sourceIP = canonical.String()
+		if err := m.sourceGuard.allowCreate(sourceIP); err != nil {
+			return "", nil, err
+		}
+	}
 
 	secret, keyHash, err := newSecret()
 	if err != nil {
@@ -267,6 +337,7 @@ func (m *Manager) CreateSession(routes []*srpv1.Route, lifetime time.Duration) (
 		id:         sessionID,
 		created:    now,
 		expires:    now.Add(lifetime),
+		creatorIP:  sourceIP,
 		routes:     normalized,
 		routeByID:  make(map[string]*srpv1.Route, len(normalized)),
 		ctx:        ctx,
@@ -275,6 +346,9 @@ func (m *Manager) CreateSession(routes []*srpv1.Route, lifetime time.Duration) (
 		tunnels:    make(map[string]*Tunnel),
 	}
 	session.expiryTimer = time.NewTimer(lifetime)
+	if m.config.ListenerActivationTimeout > 0 {
+		session.activationDeadline = now.Add(m.config.ListenerActivationTimeout)
+	}
 	for _, route := range normalized {
 		session.routeByID[route.Id] = route
 	}
@@ -293,6 +367,11 @@ func (m *Manager) CreateSession(routes []*srpv1.Route, lifetime time.Duration) (
 		return "", nil, ErrSessionLimit
 	}
 	m.sessions[keyHash] = session
+	if !session.activationDeadline.IsZero() {
+		session.activationTimer = time.AfterFunc(m.config.ListenerActivationTimeout, func() {
+			m.expireUnactivatedSession(session)
+		})
+	}
 	m.mu.Unlock()
 
 	go func() {
@@ -302,7 +381,14 @@ func (m *Manager) CreateSession(routes []*srpv1.Route, lifetime time.Duration) (
 		case <-session.ctx.Done():
 		}
 	}()
-	m.logger.Info("session created", "session_id", session.id, "routes", len(routes), "expires_at", session.expires)
+	m.logger.Info("session created",
+		"event", "session.created",
+		"session_id", session.id,
+		"client_ip", sourceIP,
+		"routes", len(routes),
+		"expires_at", session.expires,
+		"activation_deadline", session.activationDeadline,
+	)
 	return secret, session, nil
 }
 
@@ -324,9 +410,16 @@ func (m *Manager) Lookup(secret string) (*Session, error) {
 	return session, nil
 }
 
-func (m *Manager) AttachListener(session *Session, listenerID, observedIP string) (*ListenerSubscription, error) {
+func (m *Manager) AttachListener(session *Session, listenerID, observedIP string, reportedVersions ...string) (*ListenerSubscription, error) {
 	if listenerID == "" {
 		return nil, errors.New("listener ID is required")
+	}
+	if observedIP != "" && observedIP != "unknown" {
+		canonical, err := canonicalSourceIP(observedIP)
+		if err != nil {
+			return nil, err
+		}
+		observedIP = canonical.String()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -348,18 +441,46 @@ func (m *Manager) AttachListener(session *Session, listenerID, observedIP string
 		}
 		current.stop.Close()
 	}
+	if !session.activated {
+		session.activated = true
+		session.activationDeadline = time.Time{}
+		if session.activationTimer != nil {
+			session.activationTimer.Stop()
+		}
+	}
+	clientVersion := normalizeClientVersion(reportedVersions)
 	presence := &listenerPresence{
-		id:         listenerID,
-		ip:         observedIP,
-		generation: generation,
-		connected:  true,
-		events:     make(chan *srpv1.ListenerEvent, m.config.Limits.MaxTunnelsPerSession),
-		stop:       newCloseSignal(),
+		id:              listenerID,
+		ip:              observedIP,
+		version:         clientVersion,
+		generation:      generation,
+		connected:       true,
+		tunnelEvents:    make(chan *srpv1.ListenerEvent, m.config.Limits.MaxTunnelsPerSession),
+		connectorEvents: make(chan *srpv1.ListenerEvent, m.config.Limits.MaxConnectorsPerSession*4),
+		stop:            newCloseSignal(),
 	}
 	session.listener = presence
+	connectorIDs := make([]string, 0, len(session.connectors))
+	for connectorID := range session.connectors {
+		connectorIDs = append(connectorIDs, connectorID)
+	}
+	sort.Strings(connectorIDs)
+	for _, connectorID := range connectorIDs {
+		m.sendConnectorEventLocked(session, session.connectors[connectorID], true)
+	}
 	m.broadcastListenerLocked(session, true)
-	m.logger.Info("listener connected", "session_id", session.id, "listener_id", listenerID, "observed_ip", observedIP)
-	return &ListenerSubscription{Session: session, Events: presence.events, Stopped: presence.stop.ch, Generation: generation}, nil
+	m.logger.Info("listener connected",
+		"event", "listener.connected",
+		"session_id", session.id,
+		"listener_id", boundedLogID(listenerID),
+		"generation", generation,
+		"observed_ip", observedIP,
+		"client_version", clientVersion,
+	)
+	return &ListenerSubscription{
+		Session: session, Events: presence.tunnelEvents, ConnectorEvents: presence.connectorEvents,
+		Stopped: presence.stop.ch, Generation: generation, ClientVersion: clientVersion,
+	}, nil
 }
 
 func (m *Manager) DetachListener(session *Session, listenerID string, generation uint64) {
@@ -377,23 +498,42 @@ func (m *Manager) DetachListener(session *Session, listenerID string, generation
 	}
 	grace := m.config.ReconnectGrace
 	current.graceTimer = time.AfterFunc(grace, func() {
-		m.mu.RLock()
-		stillOffline := !session.closed && session.listener == current && !current.connected && current.generation == generation
-		m.mu.RUnlock()
-		if stillOffline {
-			m.revoke(session, "listener reconnect grace expired")
-		}
+		m.expireDisconnectedListener(session, current, generation)
 	})
 	m.mu.Unlock()
 	for _, tunnel := range tunnels {
 		tunnel.cancel()
 	}
-	m.logger.Info("listener disconnected", "session_id", session.id, "listener_id", listenerID, "reconnect_grace", grace)
+	m.logger.Info("listener disconnected",
+		"event", "listener.disconnected",
+		"session_id", session.id,
+		"listener_id", boundedLogID(listenerID),
+		"generation", generation,
+		"observed_ip", current.ip,
+		"reconnect_grace", grace,
+	)
 }
 
-func (m *Manager) AttachConnector(session *Session, connectorID, observedIP string) (*ConnectorSubscription, error) {
+func (m *Manager) expireDisconnectedListener(session *Session, listener *listenerPresence, generation uint64) {
+	m.mu.Lock()
+	revoked := m.sessionValidLocked(session) && session.listener == listener && !listener.connected &&
+		listener.generation == generation && m.revokeLocked(session, "listener reconnect grace expired")
+	m.mu.Unlock()
+	if revoked {
+		m.logSessionClosed(session, "listener reconnect grace expired")
+	}
+}
+
+func (m *Manager) AttachConnector(session *Session, connectorID, observedIP string, reportedVersions ...string) (*ConnectorSubscription, error) {
 	if connectorID == "" {
 		return nil, errors.New("connector ID is required")
+	}
+	if observedIP != "" && observedIP != "unknown" {
+		canonical, err := canonicalSourceIP(observedIP)
+		if err != nil {
+			return nil, err
+		}
+		observedIP = canonical.String()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -404,24 +544,43 @@ func (m *Manager) AttachConnector(session *Session, connectorID, observedIP stri
 	if current == nil && len(session.connectors) >= m.config.Limits.MaxConnectorsPerSession {
 		return nil, ErrConnectorLimit
 	}
-	generation := uint64(1)
+	session.connectorGeneration++
+	generation := session.connectorGeneration
 	connectedAt := time.Now().UTC()
+	reconnected := current != nil
 	if current != nil {
-		generation = current.generation + 1
-		connectedAt = current.connectedAt
 		current.stop.Close()
 	}
+	clientVersion := normalizeClientVersion(reportedVersions)
 	presence := &connectorPresence{
 		id:          connectorID,
 		ip:          observedIP,
+		version:     clientVersion,
 		connectedAt: connectedAt,
 		generation:  generation,
 		events:      make(chan *srpv1.ConnectEvent, 8),
 		stop:        newCloseSignal(),
 	}
 	session.connectors[connectorID] = presence
-	m.logger.Info("connector connected", "session_id", session.id, "connector_id", connectorID, "observed_ip", observedIP)
-	return &ConnectorSubscription{Session: session, Events: presence.events, Stopped: presence.stop.ch, Generation: generation}, nil
+	m.sendConnectorEventLocked(session, presence, true)
+	eventName := "connector.connected"
+	message := "connector connected"
+	if reconnected {
+		eventName = "connector.reconnected"
+		message = "connector reconnected"
+	}
+	m.logger.Info(message,
+		"event", eventName,
+		"session_id", session.id,
+		"connector_id", boundedLogID(connectorID),
+		"generation", generation,
+		"observed_ip", observedIP,
+		"client_version", clientVersion,
+	)
+	return &ConnectorSubscription{
+		Session: session, Events: presence.events, Stopped: presence.stop.ch,
+		Generation: generation, ClientVersion: clientVersion,
+	}, nil
 }
 
 func (m *Manager) DetachConnector(session *Session, connectorID string, generation uint64) {
@@ -431,10 +590,51 @@ func (m *Manager) DetachConnector(session *Session, connectorID string, generati
 		m.mu.Unlock()
 		return
 	}
+	m.sendConnectorEventLocked(session, current, false)
 	delete(session.connectors, connectorID)
 	current.stop.Close()
 	m.mu.Unlock()
-	m.logger.Info("connector disconnected", "session_id", session.id, "connector_id", connectorID)
+	m.logger.Info("connector disconnected",
+		"event", "connector.disconnected",
+		"session_id", session.id,
+		"connector_id", boundedLogID(connectorID),
+		"generation", generation,
+		"observed_ip", current.ip,
+	)
+}
+
+// ReserveTunnelOpen bounds authenticated Tunnel RPCs while they wait for their
+// first protocol frame. The pending pool is separate from active tunnels
+// because listener-role RPCs attach to tunnels that are already counted as
+// active before the server can inspect the first frame and learn their role.
+func (m *Manager) ReserveTunnelOpen(session *Session) (func(), error) {
+	m.mu.Lock()
+	if !m.sessionValidLocked(session) {
+		m.mu.Unlock()
+		return nil, ErrInvalidSession
+	}
+	if session.pendingTunnelOpens >= m.config.Limits.MaxTunnelsPerSession ||
+		m.pendingGlobalTunnelOpens >= m.config.Limits.MaxGlobalTunnels {
+		m.mu.Unlock()
+		return nil, ErrTunnelLimit
+	}
+	session.pendingTunnelOpens++
+	m.pendingGlobalTunnelOpens++
+	m.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			if session.pendingTunnelOpens > 0 {
+				session.pendingTunnelOpens--
+			}
+			if m.pendingGlobalTunnelOpens > 0 {
+				m.pendingGlobalTunnelOpens--
+			}
+			m.mu.Unlock()
+		})
+	}, nil
 }
 
 func (m *Manager) BeginTunnel(session *Session, connectorID, routeID string) (*Tunnel, error) {
@@ -483,8 +683,14 @@ func (m *Manager) BeginTunnel(session *Session, connectorID, routeID string) (*T
 		ConnectorId: connectorID,
 	}}}
 	select {
-	case listener.events <- event:
-		m.logger.Info("tunnel requested", "session_id", session.id, "tunnel_id", tunnelID, "route_id", routeID, "connector_id", connectorID)
+	case listener.tunnelEvents <- event:
+		m.logger.Info("tunnel requested",
+			"event", "tunnel.requested",
+			"session_id", session.id,
+			"tunnel_id", tunnelID,
+			"route_id", routeID,
+			"connector_id", boundedLogID(connectorID),
+		)
 		return tunnel, nil
 	default:
 		delete(session.tunnels, tunnelID)
@@ -498,22 +704,26 @@ func (m *Manager) BeginTunnel(session *Session, connectorID, routeID string) (*T
 
 func (m *Manager) AttachTunnelListener(session *Session, tunnelID, listenerID string, stream srpv1.Relay_TunnelServer) (*Tunnel, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if !m.sessionValidLocked(session) {
+		m.mu.Unlock()
 		return nil, ErrInvalidSession
 	}
 	if session.listener == nil || !session.listener.connected || session.listener.id != listenerID {
+		m.mu.Unlock()
 		return nil, ErrListenerUnavailable
 	}
 	tunnel := session.tunnels[tunnelID]
 	if tunnel == nil {
+		m.mu.Unlock()
 		return nil, ErrTunnelMissing
 	}
 	if tunnel.listenerStream != nil {
+		m.mu.Unlock()
 		return nil, ErrTunnelAttached
 	}
 	tunnel.listenerStream = stream
 	tunnel.paired.Close()
+	m.mu.Unlock()
 	return tunnel, nil
 }
 
@@ -531,6 +741,7 @@ func (m *Manager) FinishTunnel(tunnel *Tunnel, reason string) {
 		m.mu.Unlock()
 		tunnel.done.Close()
 		m.logger.Info("tunnel closed",
+			"event", "tunnel.closed",
 			"session_id", tunnel.session.id,
 			"tunnel_id", tunnel.id,
 			"route_id", tunnel.route.Id,
@@ -545,15 +756,25 @@ func (m *Manager) CloseSession(session *Session, reason string) {
 
 func (m *Manager) revoke(session *Session, reason string) {
 	m.mu.Lock()
+	revoked := m.revokeLocked(session, reason)
+	m.mu.Unlock()
+	if revoked {
+		m.logSessionClosed(session, reason)
+	}
+}
+
+func (m *Manager) revokeLocked(session *Session, reason string) bool {
 	if session == nil || session.closed {
-		m.mu.Unlock()
-		return
+		return false
 	}
 	session.closed = true
 	session.reason = reason
 	delete(m.sessions, session.keyHash)
 	if session.expiryTimer != nil {
 		session.expiryTimer.Stop()
+	}
+	if session.activationTimer != nil {
+		session.activationTimer.Stop()
 	}
 	if session.listener != nil {
 		if session.listener.graceTimer != nil {
@@ -565,8 +786,28 @@ func (m *Manager) revoke(session *Session, reason string) {
 		connector.stop.Close()
 	}
 	session.cancel()
+	return true
+}
+
+func (m *Manager) expireUnactivatedSession(session *Session) {
+	m.mu.Lock()
+	revoked := m.sessionValidLocked(session) && !session.activated && m.revokeLocked(session, "listener activation timeout")
 	m.mu.Unlock()
-	m.logger.Info("session closed", "session_id", session.id, "reason", reason)
+	if !revoked {
+		return
+	}
+	m.logger.Warn("session activation expired",
+		"event", "session.activation.expired",
+		"session_id", session.id,
+		"client_ip", session.creatorIP,
+		"activation_deadline", session.activationDeadline,
+		"reason", "listener activation timeout",
+	)
+	m.logSessionClosed(session, "listener activation timeout")
+}
+
+func (m *Manager) logSessionClosed(session *Session, reason string) {
+	m.logger.Info("session closed", "event", "session.closed", "session_id", session.id, "reason", reason)
 }
 
 func (m *Manager) Close() {
@@ -612,11 +853,12 @@ func (m *Manager) sessionStateLocked(session *Session) *srpv1.SessionState {
 		routes = append(routes, cloneRoute(route))
 	}
 	return &srpv1.SessionState{
-		SessionId:         session.id,
-		CreatedAtUnix:     session.created.Unix(),
-		ExpiresAtUnix:     session.expires.Unix(),
-		Routes:            routes,
-		ListenerConnected: session.listener != nil && session.listener.connected,
+		SessionId:              session.id,
+		CreatedAtUnix:          session.created.Unix(),
+		ExpiresAtUnix:          session.expires.Unix(),
+		Routes:                 routes,
+		ListenerConnected:      session.listener != nil && session.listener.connected,
+		ActivationDeadlineUnix: unixOrZero(session.activationDeadline),
 	}
 }
 
@@ -634,11 +876,14 @@ func (m *Manager) snapshotLocked(session *Session) *srpv1.StatusResponse {
 			Id:              connector.id,
 			ObservedIp:      connector.ip,
 			ConnectedAtUnix: connector.connectedAt.Unix(),
+			ClientVersion:   connector.version,
 		})
 	}
 	listenerIP := ""
+	listenerVersion := ""
 	if session.listener != nil {
 		listenerIP = session.listener.ip
+		listenerVersion = session.listener.version
 	}
 	return &srpv1.StatusResponse{
 		SessionId:          state.SessionId,
@@ -652,6 +897,9 @@ func (m *Manager) snapshotLocked(session *Session) *srpv1.StatusResponse {
 		TotalTunnels:       session.totalTunnels.Load(),
 		BytesToTarget:      session.bytesToTarget.Load(),
 		BytesToConnector:   session.bytesToConnector.Load(),
+		BytesTotal:         session.bytesTotal.Load(),
+		MaxBytesPerSession: m.config.SessionByteLimit,
+		ListenerVersion:    listenerVersion,
 	}
 }
 
@@ -669,6 +917,31 @@ func (m *Manager) broadcastListenerLocked(session *Session, connected bool) {
 	}
 }
 
+func (m *Manager) sendConnectorEventLocked(session *Session, connector *connectorPresence, connected bool) {
+	listener := session.listener
+	if listener == nil || !listener.connected || connector == nil {
+		return
+	}
+	event := &srpv1.ListenerEvent{Event: &srpv1.ListenerEvent_Connector{Connector: &srpv1.ConnectorState{
+		ConnectorId:     connector.id,
+		ObservedIp:      connector.ip,
+		ConnectedAtUnix: connector.connectedAt.Unix(),
+		Connected:       connected,
+		Generation:      connector.generation,
+		ClientVersion:   connector.version,
+	}}}
+	select {
+	case listener.connectorEvents <- event:
+	default:
+		m.logger.Warn("listener security event queue is full",
+			"event", "listener.event.dropped",
+			"session_id", session.id,
+			"listener_id", boundedLogID(listener.id),
+			"connector_id", boundedLogID(connector.id),
+		)
+	}
+}
+
 func cloneRoute(route *srpv1.Route) *srpv1.Route {
 	if route == nil {
 		return nil
@@ -681,6 +954,29 @@ func cloneRoute(route *srpv1.Route) *srpv1.Route {
 	}
 }
 
+func normalizeClientVersion(reported []string) string {
+	if len(reported) == 0 {
+		return "unknown"
+	}
+	value := strings.TrimSpace(reported[0])
+	if value == "" {
+		return "unknown"
+	}
+	const maxVersionRunes = 128
+	runes := []rune(value)
+	if len(runes) > maxVersionRunes {
+		value = string(runes[:maxVersionRunes])
+	}
+	return value
+}
+
+func unixOrZero(value time.Time) int64 {
+	if value.IsZero() {
+		return 0
+	}
+	return value.Unix()
+}
+
 func (s *Session) Done() <-chan struct{} { return s.ctx.Done() }
 func (s *Session) ID() string            { return s.id }
 func (s *Session) ExpiresAt() time.Time  { return s.expires }
@@ -691,5 +987,118 @@ func (t *Tunnel) Paired() <-chan struct{}                  { return t.paired.ch 
 func (t *Tunnel) Done() <-chan struct{}                    { return t.done.ch }
 func (t *Tunnel) Context() context.Context                 { return t.ctx }
 func (t *Tunnel) ListenerStream() srpv1.Relay_TunnelServer { return t.listenerStream }
-func (t *Tunnel) AddBytesToTarget(count uint64)            { t.session.bytesToTarget.Add(count) }
-func (t *Tunnel) AddBytesToConnector(count uint64)         { t.session.bytesToConnector.Add(count) }
+
+func (t *Tunnel) RecordBytesToTarget(count uint64) error {
+	return t.recordBytes(count, &t.session.bytesToTarget)
+}
+
+func (t *Tunnel) RecordBytesToConnector(count uint64) error {
+	return t.recordBytes(count, &t.session.bytesToConnector)
+}
+
+func (t *Tunnel) recordBytes(count uint64, directional *atomic.Uint64) error {
+	if count == 0 {
+		return nil
+	}
+	limit := t.manager.config.SessionByteLimit
+	if limit == 0 {
+		t.session.bytesTotal.Add(count)
+		directional.Add(count)
+		t.touch()
+		return nil
+	}
+	for {
+		current := t.session.bytesTotal.Load()
+		if current >= limit || count > limit-current {
+			t.session.quotaOnce.Do(func() { t.manager.handleSessionQuotaExceeded(t.session) })
+			return ErrSessionByteLimit
+		}
+		if t.session.bytesTotal.CompareAndSwap(current, current+count) {
+			directional.Add(count)
+			t.touch()
+			return nil
+		}
+	}
+}
+
+func (m *Manager) handleSessionQuotaExceeded(session *Session) {
+	m.mu.Lock()
+	creatorIP := session.creatorIP
+	listenerIP := ""
+	if session.listener != nil {
+		listenerIP = session.listener.ip
+	}
+	total := session.bytesTotal.Load()
+	revoked := m.revokeLocked(session, "session transfer quota exceeded")
+	m.mu.Unlock()
+
+	sources := make(map[string]struct{}, 2)
+	for _, sourceIP := range []string{creatorIP, listenerIP} {
+		if sourceIP == "" {
+			continue
+		}
+		sources[sourceIP] = struct{}{}
+	}
+	blocked := make(map[string]time.Time, len(sources))
+	for sourceIP := range sources {
+		if until, ok := m.sourceGuard.block(sourceIP); ok {
+			blocked[sourceIP] = until
+			m.logger.Warn("source cooldown started",
+				"event", "source.cooldown.started",
+				"client_ip", sourceIP,
+				"expires_at", until,
+				"reason", "session transfer quota exceeded",
+			)
+		} else if !until.IsZero() {
+			m.logger.Warn("source cooldown table is saturated",
+				"event", "source.cooldown.table_saturated",
+				"client_ip", sourceIP,
+				"expires_at", until,
+				"reason", "session transfer quota exceeded",
+			)
+		}
+	}
+	m.logger.Warn("session transfer quota exceeded",
+		"event", "session.quota.exceeded",
+		"session_id", session.id,
+		"bytes_total", total,
+		"byte_limit", m.config.SessionByteLimit,
+		"blocked_sources", len(blocked),
+	)
+	if revoked {
+		m.logSessionClosed(session, "session transfer quota exceeded")
+	}
+}
+
+func (t *Tunnel) touch() {
+	t.lastActivity.Store(time.Now().UTC().UnixNano())
+}
+
+func (t *Tunnel) startIdleTimer() {
+	t.idle.Do(func() {
+		timeout := t.manager.config.TunnelIdleTimeout
+		if timeout == 0 {
+			return
+		}
+		t.touch()
+		go func() {
+			timer := time.NewTimer(timeout)
+			defer timer.Stop()
+			for {
+				select {
+				case <-timer.C:
+					lastActivity := time.Unix(0, t.lastActivity.Load())
+					remaining := time.Until(lastActivity.Add(timeout))
+					if remaining > 0 {
+						timer.Reset(remaining)
+						continue
+					}
+					t.manager.FinishTunnel(t, "idle timeout")
+					return
+				case <-t.ctx.Done():
+					return
+				}
+			}
+		}()
+	})
+}

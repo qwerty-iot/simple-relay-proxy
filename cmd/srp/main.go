@@ -329,10 +329,24 @@ func printStatus(output io.Writer, response *srpv1.StatusResponse) {
 	fmt.Fprintln(output, "Valid: yes")
 	fmt.Fprintf(output, "Created: %s\n", created.Format(time.RFC3339))
 	fmt.Fprintf(output, "Expires: %s (%s remaining)\n", expires.Format(time.RFC3339), remaining)
-	fmt.Fprintf(output, "Listener: %s\n", listenerState)
+	fmt.Fprintf(output, "Listener: %s (version %s)\n", listenerState, firstNonempty(response.GetListenerVersion(), "unknown"))
 	fmt.Fprintf(output, "Connected clients: %d\n", len(response.GetConnectors()))
+	if len(response.GetConnectors()) > 0 {
+		fmt.Fprintln(output, "Clients:")
+		for _, connector := range response.GetConnectors() {
+			fmt.Fprintf(output, "  %s version %s from %s (connected %s)\n",
+				connector.GetId(), firstNonempty(connector.GetClientVersion(), "unknown"),
+				firstNonempty(connector.GetObservedIp(), "unknown"),
+				time.Unix(connector.GetConnectedAtUnix(), 0).Local().Format(time.RFC3339))
+		}
+	}
 	fmt.Fprintf(output, "Tunnels: %d active / %d total\n", response.GetActiveTunnels(), response.GetTotalTunnels())
 	fmt.Fprintf(output, "Traffic: %s to targets / %s to connectors\n", formatBytes(response.GetBytesToTarget()), formatBytes(response.GetBytesToConnector()))
+	if response.GetMaxBytesPerSession() == 0 {
+		fmt.Fprintf(output, "Session quota: %s admitted total / disabled\n", formatBytes(response.GetBytesTotal()))
+	} else {
+		fmt.Fprintf(output, "Session quota: %s / %s admitted\n", formatBytes(response.GetBytesTotal()), formatBytes(response.GetMaxBytesPerSession()))
+	}
 	fmt.Fprintln(output, "Routes:")
 	for _, route := range response.GetRoutes() {
 		fmt.Fprintf(output, "  %s tcp %s -> %s\n", route.GetId(), route.GetBindAddress(), route.GetTargetAddress())

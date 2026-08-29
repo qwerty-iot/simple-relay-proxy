@@ -7,28 +7,33 @@ import (
 	"sync/atomic"
 	"time"
 
+	srpassets "github.com/qwerty-iot/simple-relay-proxy"
 	srpv1 "github.com/qwerty-iot/simple-relay-proxy/api/srp/v1"
+	"github.com/qwerty-iot/simple-relay-proxy/internal/version"
 )
 
 type ManagementServer struct {
 	manager  *Manager
 	ready    *atomic.Bool
 	template *template.Template
+	version  string
 }
 
 type managementView struct {
-	Found     bool
-	Message   string
-	Status    *srpv1.StatusResponse
-	CreatedAt string
-	ExpiresAt string
-	Remaining string
+	Found         bool
+	Message       string
+	Status        *srpv1.StatusResponse
+	CreatedAt     string
+	ExpiresAt     string
+	Remaining     string
+	ServerVersion string
 }
 
 func NewManagementHandler(manager *Manager, ready *atomic.Bool) http.Handler {
 	server := &ManagementServer{
 		manager: manager,
 		ready:   ready,
+		version: version.String(),
 		template: template.Must(template.New("management").Funcs(template.FuncMap{
 			"bytes": formatBytes,
 			"time": func(unix int64) string {
@@ -39,9 +44,19 @@ func NewManagementHandler(manager *Manager, ready *atomic.Bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", server.health)
 	mux.HandleFunc("GET /readyz", server.readiness)
+	mux.HandleFunc("GET /assets/srp-logo-light.png", servePNG(srpassets.LogoLightPNG))
+	mux.HandleFunc("GET /assets/srp-logo-dark.png", servePNG(srpassets.LogoDarkPNG))
 	mux.HandleFunc("GET /", server.index)
 	mux.HandleFunc("POST /lookup", server.lookup)
 	return securityHeaders(mux)
+}
+
+func servePNG(data []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	}
 }
 
 func (s *ManagementServer) health(w http.ResponseWriter, _ *http.Request) {
@@ -96,6 +111,7 @@ func (s *ManagementServer) render(w http.ResponseWriter, view managementView) {
 }
 
 func (s *ManagementServer) renderStatus(w http.ResponseWriter, code int, view managementView) {
+	view.ServerVersion = s.version
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(code)
 	if err := s.template.Execute(w, view); err != nil {
@@ -106,7 +122,7 @@ func (s *ManagementServer) renderStatus(w http.ResponseWriter, code int, view ma
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
@@ -136,6 +152,8 @@ const managementHTML = `<!doctype html>
   <style>
     :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
     body { max-width: 960px; margin: 3rem auto; padding: 0 1rem; }
+    .brand { margin-bottom: 1.5rem; }
+    .logo { display: block; width: min(100%, 586px); height: auto; }
     form { display: flex; gap: .5rem; margin: 1.5rem 0; }
     input { flex: 1; padding: .65rem; font-family: ui-monospace, monospace; }
     button { padding: .65rem 1rem; }
@@ -144,10 +162,17 @@ const managementHTML = `<!doctype html>
     dt { font-weight: 700; } dd { margin: 0 0 .8rem; }
     .notice { padding: .8rem; border: 1px solid #c66; border-radius: .35rem; }
     code { font-family: ui-monospace, monospace; }
+    footer { margin-top: 3rem; opacity: .7; font-size: .9rem; }
   </style>
 </head>
 <body>
-  <h1>Simple Relay Proxy</h1>
+  <header class="brand">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="/assets/srp-logo-dark.png">
+      <img class="logo" src="/assets/srp-logo-light.png" alt="Simple Relay Proxy">
+    </picture>
+    <h1>Session management</h1>
+  </header>
   <p>Look up one active in-memory session. This management endpoint should remain private.</p>
   <form method="post" action="/lookup" autocomplete="off">
     <input type="password" name="secret" aria-label="Connection Key" placeholder="srp_..." required>
@@ -159,19 +184,24 @@ const managementHTML = `<!doctype html>
     <dl>
       <dt>Created</dt><dd>{{.CreatedAt}}</dd>
       <dt>Expires</dt><dd>{{.ExpiresAt}} ({{.Remaining}} remaining)</dd>
-      <dt>Listener</dt><dd>{{if .Status.ListenerConnected}}connected{{else}}disconnected{{end}}{{if .Status.ListenerObservedIp}} — {{.Status.ListenerObservedIp}}{{end}}</dd>
+      <dt>Listener</dt><dd>{{if .Status.ListenerConnected}}connected{{else}}disconnected{{end}}{{if .Status.ListenerObservedIp}} — {{.Status.ListenerObservedIp}}{{end}} — version <code>{{if .Status.ListenerVersion}}{{.Status.ListenerVersion}}{{else}}unknown{{end}}</code></dd>
       <dt>Connected clients</dt><dd>{{len .Status.Connectors}}</dd>
       <dt>Tunnels</dt><dd>{{.Status.ActiveTunnels}} active / {{.Status.TotalTunnels}} total</dd>
       <dt>Traffic</dt><dd>{{bytes .Status.BytesToTarget}} to targets / {{bytes .Status.BytesToConnector}} to connectors</dd>
+      <dt>Session quota</dt><dd>{{bytes .Status.BytesTotal}} admitted{{if .Status.MaxBytesPerSession}} / {{bytes .Status.MaxBytesPerSession}}{{else}} (disabled){{end}}</dd>
     </dl>
     <h3>Routes</h3>
     <table><thead><tr><th>ID</th><th>Protocol</th><th>Connect-side bind</th><th>Listener-side target</th></tr></thead>
     <tbody>{{range .Status.Routes}}<tr><td><code>{{.Id}}</code></td><td>TCP</td><td><code>{{.BindAddress}}</code></td><td><code>{{.TargetAddress}}</code></td></tr>{{end}}</tbody></table>
-    <h3>Connected clients</h3>
-    {{if .Status.Connectors}}
-    <table><thead><tr><th>ID</th><th>Observed IP</th><th>Connected</th></tr></thead>
-    <tbody>{{range .Status.Connectors}}<tr><td><code>{{.Id}}</code></td><td>{{.ObservedIp}}</td><td>{{time .ConnectedAtUnix}}</td></tr>{{end}}</tbody></table>
-    {{else}}<p>No connector clients are currently attached.</p>{{end}}
+    <h3>Active agents</h3>
+    {{if or .Status.ListenerConnected .Status.Connectors}}
+    <table><thead><tr><th>Role</th><th>ID</th><th>Version</th><th>Observed IP</th><th>Connected</th></tr></thead>
+    <tbody>
+      {{if .Status.ListenerConnected}}<tr><td>listener</td><td>—</td><td><code>{{if .Status.ListenerVersion}}{{.Status.ListenerVersion}}{{else}}unknown{{end}}</code></td><td>{{.Status.ListenerObservedIp}}</td><td>current</td></tr>{{end}}
+      {{range .Status.Connectors}}<tr><td>connector</td><td><code>{{.Id}}</code></td><td><code>{{if .ClientVersion}}{{.ClientVersion}}{{else}}unknown{{end}}</code></td><td>{{.ObservedIp}}</td><td>{{time .ConnectedAtUnix}}</td></tr>{{end}}
+    </tbody></table>
+    {{else}}<p>No listener or connector agents are currently attached.</p>{{end}}
   {{end}}
+  <footer>srp-server <code>{{.ServerVersion}}</code></footer>
 </body>
 </html>`

@@ -7,10 +7,12 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
 	srpv1 "github.com/qwerty-iot/simple-relay-proxy/api/srp/v1"
+	"github.com/qwerty-iot/simple-relay-proxy/internal/version"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -150,7 +152,10 @@ type connectorControlResult struct {
 }
 
 func openConnectorControl(ctx context.Context, api srpv1.RelayClient, secret, connectorID string) (srpv1.Relay_ConnectClient, *srpv1.SessionState, error) {
-	stream, err := api.Connect(authContext(ctx, secret), &srpv1.ConnectRequest{ConnectorId: connectorID})
+	stream, err := api.Connect(authContext(ctx, secret), &srpv1.ConnectRequest{
+		ConnectorId:   connectorID,
+		ClientVersion: version.Version,
+	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect to relay session: %w", err)
 	}
@@ -193,17 +198,37 @@ func acceptRoute(ctx context.Context, api srpv1.RelayClient, secret, connectorID
 		connection, err := binding.listener.Accept()
 		if err != nil {
 			if ctx.Err() == nil && !errors.Is(err, net.ErrClosed) {
-				logger.Warn("local listener stopped", "route_id", binding.route.GetId(), "error", err)
+				logger.Warn("local listener stopped", "event", "local_listener.stopped", "route_id", binding.route.GetId(), "error", err)
 			}
 			return
 		}
+		peerIP, peerPort := canonicalTCPPeer(connection.RemoteAddr())
+		logger.Info("local TCP peer accepted",
+			"event", "local_peer.accepted",
+			"route_id", binding.route.GetId(),
+			"peer_ip", peerIP,
+			"peer_port", peerPort,
+		)
 		go func() {
 			defer connection.Close()
 			if tunnelErr := runConnectorTunnel(ctx, api, secret, connectorID, binding.route, connection); tunnelErr != nil && ctx.Err() == nil {
-				logger.Warn("connector tunnel closed", "route_id", binding.route.GetId(), "remote", connection.RemoteAddr(), "error", tunnelErr)
+				logger.Warn("connector tunnel closed", "event", "tunnel.closed", "route_id", binding.route.GetId(),
+					"peer_ip", peerIP, "peer_port", peerPort, "error", tunnelErr)
 			}
 		}()
 	}
+}
+
+func canonicalTCPPeer(address net.Addr) (string, int) {
+	tcpAddress, ok := address.(*net.TCPAddr)
+	if !ok || tcpAddress == nil {
+		return "unknown", 0
+	}
+	parsed, ok := netip.AddrFromSlice(tcpAddress.IP)
+	if !ok {
+		return "unknown", tcpAddress.Port
+	}
+	return parsed.Unmap().String(), tcpAddress.Port
 }
 
 func runConnectorTunnel(ctx context.Context, api srpv1.RelayClient, secret, connectorID string, route *srpv1.Route, connection net.Conn) error {

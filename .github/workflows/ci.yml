@@ -63,4 +63,6 @@ jobs:
           cluster_name: srp-ci
           wait: 60s
       - name: Validate Kubernetes manifests
-        run: kubectl apply --dry-run=client -f deploy/kubernetes/srp-server.yaml
+        run: |
+          kubectl apply --dry-run=client -f deploy/kubernetes/srp-server.yaml
+          kubectl apply --dry-run=client -f deploy/kubernetes/network-policy-example.yaml

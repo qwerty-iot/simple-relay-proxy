@@ -1,43 +1,23 @@
-# Example configuration for an existing Traefik installation.
+# Production-default routing for Traefik 3.7 with the Kubernetes CRD provider.
 #
 # This file does not install Traefik, its CRDs, RBAC, entrypoints, Services, or
-# load balancers. Review and adapt the host, Secret, ingress class, entrypoint
-# names, and namespace before applying it.
+# load balancers. Review and adapt the host, namespace, ingress class, entrypoint
+# names, and trusted proxy CIDRs before applying it.
 #
-# The public router matches the native gRPC service path. Do not strip or
-# rewrite this prefix. Choose exactly one backend mode before applying:
-#
-# OPTION A -- h2c backend (active below)
-# Traefik terminates public TLS and forwards plaintext HTTP/2 inside the trusted
-# cluster network. Replace the srp-server container arguments with:
-#
-#   args:
-#     - --grpc-listen=:7443
-#     - --management-listen=:8080
-#     - --plaintext
-#
-# Remove --tls-cert and --tls-key from the srp-server arguments. Do not combine
-# those flags with --plaintext.
-#
-# OPTION B -- HTTPS backend (alternative shown below)
-# Traefik terminates public TLS and opens a second verified TLS connection to
-# srp-server. Keep the standard srp-server --tls-cert and --tls-key arguments.
-# Replace the active service block below with:
-#
-#       services:
-#         - name: srp-server
-#           port: 7443
-#           scheme: https
-#           serversTransport: srp-server-tls-backend
-#
-# Then uncomment and adapt the ServersTransport example at the end of this
-# file. Never use scheme: h2c with a TLS-enabled srp-server; that mismatch
-# produces an HTTP 500 without a gRPC content type.
-#
-# In both modes, SRP clients use normal TLS when connecting to public port 443
-# and must not set client --plaintext.
+# The TCP router owns the complete SRP hostname because encrypted gRPC cannot be
+# path-routed. It forwards the client TLS stream unchanged and prepends a
+# trusted PROXY v2 header. The TLS certificate and private key remain mounted
+# only at srp-server.
 apiVersion: traefik.io/v1alpha1
-kind: IngressRoute
+kind: ServersTransportTCP
+metadata:
+  name: srp-server-proxy-v2
+spec:
+  proxyProtocol:
+    version: 2
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
 metadata:
   name: srp-grpc-public
 spec:
@@ -45,18 +25,17 @@ spec:
   entryPoints:
     - https
   routes:
-    - kind: Rule
-      match: Host(`srp.qwerty-iot.com`) && PathPrefix(`/srp.v1.Relay/`)
+    - match: HostSNI(`srp.qwerty-iot.com`)
       services:
         - name: srp-server
           port: 7443
-          scheme: h2c
+          serversTransport: srp-server-proxy-v2
   tls:
-    secretName: srp-server-tls
+    passthrough: true
 ---
-# The management router is intentionally bound only to the existing internal
-# entrypoint. It exposes the page, POST /lookup, /healthz, and /readyz at their
-# native paths without publishing them through the public HTTPS router.
+# The management router remains a separate plaintext hop on an internal-only
+# entrypoint. Protect that entrypoint with network controls; it exposes session
+# lookup, /healthz, and /readyz and is not suitable for public ingress.
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
@@ -73,18 +52,44 @@ spec:
           port: 8080
           scheme: http
 
-# OPTION B ONLY -- HTTPS backend transport.
+# LOAD BALANCER IN FRONT OF TRAEFIK
 #
-# Uncomment this document and reference it from the public service block as
-# shown above. The serverName must be present in the srp-server certificate's
-# SANs. A certificate issued by a public CA needs no rootCAs entry.
+# If another load balancer precedes Traefik, enable PROXY protocol on that hop
+# and configure only its exact addresses/CIDRs under the Traefik entrypoint's
+# proxyProtocol.trustedIPs. Never enable proxyProtocol.insecure or
+# forwardedHeaders.insecure in production.
 #
-# For a private CA, create a separate Secret containing the CA certificate in
-# ca.crt (or tls.ca), then add this to spec:
+# VERIFIED HTTPS/gRPC RE-ENCRYPTION FALLBACK
 #
-#   rootCAs:
-#     - secret: srp-server-ca
+# When TCP passthrough is unavailable, Traefik may terminate public TLS and open
+# a second verified HTTPS connection to srp-server. In that topology keep server
+# TLS enabled, replace the TCP resources above with an HTTP IngressRoute, and
+# run srp-server with:
 #
+#   --client-ip-mode=forwarded
+#   --trusted-proxy-cidr=<exact Traefik pod-or-node CIDR>
+#
+# Traefik supplies X-Forwarded-For. SRP ignores it unless the immediate peer is
+# trusted, validates every address, and resolves the chain from right to left.
+# A private backend CA can be referenced by the ServersTransport rootCAs field.
+#
+# apiVersion: traefik.io/v1alpha1
+# kind: IngressRoute
+# metadata:
+#   name: srp-grpc-public-reencrypted
+# spec:
+#   ingressClassName: traefik
+#   entryPoints:
+#     - https
+#   routes:
+#     - kind: Rule
+#       match: Host(`srp.qwerty-iot.com`) && PathPrefix(`/srp.v1.Relay/`)
+#       services:
+#         - name: srp-server
+#           port: 7443
+#           scheme: https
+#           serversTransport: srp-server-tls-backend
+#   tls: {}
 # ---
 # apiVersion: traefik.io/v1alpha1
 # kind: ServersTransport
@@ -92,3 +97,12 @@ spec:
 #   name: srp-server-tls-backend
 # spec:
 #   serverName: srp.qwerty-iot.com
+#   rootCAs:
+#     - secret: srp-server-ca
+#
+# TRUSTED DEVELOPMENT-ONLY H2C FALLBACK
+#
+# For a tightly isolated development cluster, the same HTTP route can use
+# scheme: h2c while srp-server runs with --plaintext, --client-ip-mode=forwarded,
+# and an exact --trusted-proxy-cidr. That Traefik-to-server hop is unencrypted;
+# never use h2c as the production default.

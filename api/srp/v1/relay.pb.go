@@ -188,14 +188,15 @@ func (x *Route) GetTargetAddress() string {
 }
 
 type SessionState struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	SessionId         string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	CreatedAtUnix     int64                  `protobuf:"varint,2,opt,name=created_at_unix,json=createdAtUnix,proto3" json:"created_at_unix,omitempty"`
-	ExpiresAtUnix     int64                  `protobuf:"varint,3,opt,name=expires_at_unix,json=expiresAtUnix,proto3" json:"expires_at_unix,omitempty"`
-	Routes            []*Route               `protobuf:"bytes,4,rep,name=routes,proto3" json:"routes,omitempty"`
-	ListenerConnected bool                   `protobuf:"varint,5,opt,name=listener_connected,json=listenerConnected,proto3" json:"listener_connected,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	SessionId              string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	CreatedAtUnix          int64                  `protobuf:"varint,2,opt,name=created_at_unix,json=createdAtUnix,proto3" json:"created_at_unix,omitempty"`
+	ExpiresAtUnix          int64                  `protobuf:"varint,3,opt,name=expires_at_unix,json=expiresAtUnix,proto3" json:"expires_at_unix,omitempty"`
+	Routes                 []*Route               `protobuf:"bytes,4,rep,name=routes,proto3" json:"routes,omitempty"`
+	ListenerConnected      bool                   `protobuf:"varint,5,opt,name=listener_connected,json=listenerConnected,proto3" json:"listener_connected,omitempty"`
+	ActivationDeadlineUnix int64                  `protobuf:"varint,6,opt,name=activation_deadline_unix,json=activationDeadlineUnix,proto3" json:"activation_deadline_unix,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *SessionState) Reset() {
@@ -261,6 +262,13 @@ func (x *SessionState) GetListenerConnected() bool {
 		return x.ListenerConnected
 	}
 	return false
+}
+
+func (x *SessionState) GetActivationDeadlineUnix() int64 {
+	if x != nil {
+		return x.ActivationDeadlineUnix
+	}
+	return 0
 }
 
 type CreateSessionRequest struct {
@@ -370,6 +378,7 @@ func (x *CreateSessionResponse) GetSession() *SessionState {
 type ListenRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ListenerId    string                 `protobuf:"bytes,1,opt,name=listener_id,json=listenerId,proto3" json:"listener_id,omitempty"`
+	ClientVersion string                 `protobuf:"bytes,2,opt,name=client_version,json=clientVersion,proto3" json:"client_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -407,6 +416,13 @@ func (*ListenRequest) Descriptor() ([]byte, []int) {
 func (x *ListenRequest) GetListenerId() string {
 	if x != nil {
 		return x.ListenerId
+	}
+	return ""
+}
+
+func (x *ListenRequest) GetClientVersion() string {
+	if x != nil {
+		return x.ClientVersion
 	}
 	return ""
 }
@@ -477,6 +493,7 @@ type ListenerEvent struct {
 	//
 	//	*ListenerEvent_Session
 	//	*ListenerEvent_Tunnel
+	//	*ListenerEvent_Connector
 	Event         isListenerEvent_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -537,6 +554,15 @@ func (x *ListenerEvent) GetTunnel() *TunnelRequest {
 	return nil
 }
 
+func (x *ListenerEvent) GetConnector() *ConnectorState {
+	if x != nil {
+		if x, ok := x.Event.(*ListenerEvent_Connector); ok {
+			return x.Connector
+		}
+	}
+	return nil
+}
+
 type isListenerEvent_Event interface {
 	isListenerEvent_Event()
 }
@@ -549,20 +575,111 @@ type ListenerEvent_Tunnel struct {
 	Tunnel *TunnelRequest `protobuf:"bytes,2,opt,name=tunnel,proto3,oneof"`
 }
 
+type ListenerEvent_Connector struct {
+	Connector *ConnectorState `protobuf:"bytes,3,opt,name=connector,proto3,oneof"`
+}
+
 func (*ListenerEvent_Session) isListenerEvent_Event() {}
 
 func (*ListenerEvent_Tunnel) isListenerEvent_Event() {}
 
+func (*ListenerEvent_Connector) isListenerEvent_Event() {}
+
+type ConnectorState struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	ConnectorId     string                 `protobuf:"bytes,1,opt,name=connector_id,json=connectorId,proto3" json:"connector_id,omitempty"`
+	ObservedIp      string                 `protobuf:"bytes,2,opt,name=observed_ip,json=observedIp,proto3" json:"observed_ip,omitempty"`
+	ConnectedAtUnix int64                  `protobuf:"varint,3,opt,name=connected_at_unix,json=connectedAtUnix,proto3" json:"connected_at_unix,omitempty"`
+	Connected       bool                   `protobuf:"varint,4,opt,name=connected,proto3" json:"connected,omitempty"`
+	Generation      uint64                 `protobuf:"varint,5,opt,name=generation,proto3" json:"generation,omitempty"`
+	ClientVersion   string                 `protobuf:"bytes,6,opt,name=client_version,json=clientVersion,proto3" json:"client_version,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ConnectorState) Reset() {
+	*x = ConnectorState{}
+	mi := &file_api_srp_v1_relay_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConnectorState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConnectorState) ProtoMessage() {}
+
+func (x *ConnectorState) ProtoReflect() protoreflect.Message {
+	mi := &file_api_srp_v1_relay_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConnectorState.ProtoReflect.Descriptor instead.
+func (*ConnectorState) Descriptor() ([]byte, []int) {
+	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *ConnectorState) GetConnectorId() string {
+	if x != nil {
+		return x.ConnectorId
+	}
+	return ""
+}
+
+func (x *ConnectorState) GetObservedIp() string {
+	if x != nil {
+		return x.ObservedIp
+	}
+	return ""
+}
+
+func (x *ConnectorState) GetConnectedAtUnix() int64 {
+	if x != nil {
+		return x.ConnectedAtUnix
+	}
+	return 0
+}
+
+func (x *ConnectorState) GetConnected() bool {
+	if x != nil {
+		return x.Connected
+	}
+	return false
+}
+
+func (x *ConnectorState) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *ConnectorState) GetClientVersion() string {
+	if x != nil {
+		return x.ClientVersion
+	}
+	return ""
+}
+
 type ConnectRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ConnectorId   string                 `protobuf:"bytes,1,opt,name=connector_id,json=connectorId,proto3" json:"connector_id,omitempty"`
+	ClientVersion string                 `protobuf:"bytes,2,opt,name=client_version,json=clientVersion,proto3" json:"client_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ConnectRequest) Reset() {
 	*x = ConnectRequest{}
-	mi := &file_api_srp_v1_relay_proto_msgTypes[7]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -574,7 +691,7 @@ func (x *ConnectRequest) String() string {
 func (*ConnectRequest) ProtoMessage() {}
 
 func (x *ConnectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_srp_v1_relay_proto_msgTypes[7]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -587,12 +704,19 @@ func (x *ConnectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConnectRequest.ProtoReflect.Descriptor instead.
 func (*ConnectRequest) Descriptor() ([]byte, []int) {
-	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{7}
+	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ConnectRequest) GetConnectorId() string {
 	if x != nil {
 		return x.ConnectorId
+	}
+	return ""
+}
+
+func (x *ConnectRequest) GetClientVersion() string {
+	if x != nil {
+		return x.ClientVersion
 	}
 	return ""
 }
@@ -606,7 +730,7 @@ type ListenerState struct {
 
 func (x *ListenerState) Reset() {
 	*x = ListenerState{}
-	mi := &file_api_srp_v1_relay_proto_msgTypes[8]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -618,7 +742,7 @@ func (x *ListenerState) String() string {
 func (*ListenerState) ProtoMessage() {}
 
 func (x *ListenerState) ProtoReflect() protoreflect.Message {
-	mi := &file_api_srp_v1_relay_proto_msgTypes[8]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -631,7 +755,7 @@ func (x *ListenerState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListenerState.ProtoReflect.Descriptor instead.
 func (*ListenerState) Descriptor() ([]byte, []int) {
-	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{8}
+	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ListenerState) GetConnected() bool {
@@ -654,7 +778,7 @@ type ConnectEvent struct {
 
 func (x *ConnectEvent) Reset() {
 	*x = ConnectEvent{}
-	mi := &file_api_srp_v1_relay_proto_msgTypes[9]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -666,7 +790,7 @@ func (x *ConnectEvent) String() string {
 func (*ConnectEvent) ProtoMessage() {}
 
 func (x *ConnectEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_api_srp_v1_relay_proto_msgTypes[9]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -679,7 +803,7 @@ func (x *ConnectEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConnectEvent.ProtoReflect.Descriptor instead.
 func (*ConnectEvent) Descriptor() ([]byte, []int) {
-	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{9}
+	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ConnectEvent) GetEvent() isConnectEvent_Event {
@@ -731,7 +855,7 @@ type StatusRequest struct {
 
 func (x *StatusRequest) Reset() {
 	*x = StatusRequest{}
-	mi := &file_api_srp_v1_relay_proto_msgTypes[10]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -743,7 +867,7 @@ func (x *StatusRequest) String() string {
 func (*StatusRequest) ProtoMessage() {}
 
 func (x *StatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_srp_v1_relay_proto_msgTypes[10]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -756,7 +880,7 @@ func (x *StatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatusRequest.ProtoReflect.Descriptor instead.
 func (*StatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{10}
+	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{11}
 }
 
 type ConnectorInfo struct {
@@ -764,13 +888,14 @@ type ConnectorInfo struct {
 	Id              string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	ObservedIp      string                 `protobuf:"bytes,2,opt,name=observed_ip,json=observedIp,proto3" json:"observed_ip,omitempty"`
 	ConnectedAtUnix int64                  `protobuf:"varint,3,opt,name=connected_at_unix,json=connectedAtUnix,proto3" json:"connected_at_unix,omitempty"`
+	ClientVersion   string                 `protobuf:"bytes,4,opt,name=client_version,json=clientVersion,proto3" json:"client_version,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ConnectorInfo) Reset() {
 	*x = ConnectorInfo{}
-	mi := &file_api_srp_v1_relay_proto_msgTypes[11]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -782,7 +907,7 @@ func (x *ConnectorInfo) String() string {
 func (*ConnectorInfo) ProtoMessage() {}
 
 func (x *ConnectorInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_srp_v1_relay_proto_msgTypes[11]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -795,7 +920,7 @@ func (x *ConnectorInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConnectorInfo.ProtoReflect.Descriptor instead.
 func (*ConnectorInfo) Descriptor() ([]byte, []int) {
-	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{11}
+	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ConnectorInfo) GetId() string {
@@ -819,6 +944,13 @@ func (x *ConnectorInfo) GetConnectedAtUnix() int64 {
 	return 0
 }
 
+func (x *ConnectorInfo) GetClientVersion() string {
+	if x != nil {
+		return x.ClientVersion
+	}
+	return ""
+}
+
 type StatusResponse struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	SessionId          string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
@@ -832,13 +964,16 @@ type StatusResponse struct {
 	TotalTunnels       uint64                 `protobuf:"varint,9,opt,name=total_tunnels,json=totalTunnels,proto3" json:"total_tunnels,omitempty"`
 	BytesToTarget      uint64                 `protobuf:"varint,10,opt,name=bytes_to_target,json=bytesToTarget,proto3" json:"bytes_to_target,omitempty"`
 	BytesToConnector   uint64                 `protobuf:"varint,11,opt,name=bytes_to_connector,json=bytesToConnector,proto3" json:"bytes_to_connector,omitempty"`
+	BytesTotal         uint64                 `protobuf:"varint,12,opt,name=bytes_total,json=bytesTotal,proto3" json:"bytes_total,omitempty"`
+	MaxBytesPerSession uint64                 `protobuf:"varint,13,opt,name=max_bytes_per_session,json=maxBytesPerSession,proto3" json:"max_bytes_per_session,omitempty"`
+	ListenerVersion    string                 `protobuf:"bytes,14,opt,name=listener_version,json=listenerVersion,proto3" json:"listener_version,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
 
 func (x *StatusResponse) Reset() {
 	*x = StatusResponse{}
-	mi := &file_api_srp_v1_relay_proto_msgTypes[12]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -850,7 +985,7 @@ func (x *StatusResponse) String() string {
 func (*StatusResponse) ProtoMessage() {}
 
 func (x *StatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_srp_v1_relay_proto_msgTypes[12]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -863,7 +998,7 @@ func (x *StatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatusResponse.ProtoReflect.Descriptor instead.
 func (*StatusResponse) Descriptor() ([]byte, []int) {
-	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{12}
+	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *StatusResponse) GetSessionId() string {
@@ -943,6 +1078,27 @@ func (x *StatusResponse) GetBytesToConnector() uint64 {
 	return 0
 }
 
+func (x *StatusResponse) GetBytesTotal() uint64 {
+	if x != nil {
+		return x.BytesTotal
+	}
+	return 0
+}
+
+func (x *StatusResponse) GetMaxBytesPerSession() uint64 {
+	if x != nil {
+		return x.MaxBytesPerSession
+	}
+	return 0
+}
+
+func (x *StatusResponse) GetListenerVersion() string {
+	if x != nil {
+		return x.ListenerVersion
+	}
+	return ""
+}
+
 type TunnelOpen struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Role          TunnelRole             `protobuf:"varint,1,opt,name=role,proto3,enum=srp.v1.TunnelRole" json:"role,omitempty"`
@@ -955,7 +1111,7 @@ type TunnelOpen struct {
 
 func (x *TunnelOpen) Reset() {
 	*x = TunnelOpen{}
-	mi := &file_api_srp_v1_relay_proto_msgTypes[13]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -967,7 +1123,7 @@ func (x *TunnelOpen) String() string {
 func (*TunnelOpen) ProtoMessage() {}
 
 func (x *TunnelOpen) ProtoReflect() protoreflect.Message {
-	mi := &file_api_srp_v1_relay_proto_msgTypes[13]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -980,7 +1136,7 @@ func (x *TunnelOpen) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TunnelOpen.ProtoReflect.Descriptor instead.
 func (*TunnelOpen) Descriptor() ([]byte, []int) {
-	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{13}
+	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *TunnelOpen) GetRole() TunnelRole {
@@ -1020,7 +1176,7 @@ type TunnelReady struct {
 
 func (x *TunnelReady) Reset() {
 	*x = TunnelReady{}
-	mi := &file_api_srp_v1_relay_proto_msgTypes[14]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1032,7 +1188,7 @@ func (x *TunnelReady) String() string {
 func (*TunnelReady) ProtoMessage() {}
 
 func (x *TunnelReady) ProtoReflect() protoreflect.Message {
-	mi := &file_api_srp_v1_relay_proto_msgTypes[14]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1045,7 +1201,7 @@ func (x *TunnelReady) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TunnelReady.ProtoReflect.Descriptor instead.
 func (*TunnelReady) Descriptor() ([]byte, []int) {
-	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{14}
+	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *TunnelReady) GetTunnelId() string {
@@ -1064,7 +1220,7 @@ type TunnelError struct {
 
 func (x *TunnelError) Reset() {
 	*x = TunnelError{}
-	mi := &file_api_srp_v1_relay_proto_msgTypes[15]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1076,7 +1232,7 @@ func (x *TunnelError) String() string {
 func (*TunnelError) ProtoMessage() {}
 
 func (x *TunnelError) ProtoReflect() protoreflect.Message {
-	mi := &file_api_srp_v1_relay_proto_msgTypes[15]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1089,7 +1245,7 @@ func (x *TunnelError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TunnelError.ProtoReflect.Descriptor instead.
 func (*TunnelError) Descriptor() ([]byte, []int) {
-	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{15}
+	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *TunnelError) GetMessage() string {
@@ -1115,7 +1271,7 @@ type TunnelFrame struct {
 
 func (x *TunnelFrame) Reset() {
 	*x = TunnelFrame{}
-	mi := &file_api_srp_v1_relay_proto_msgTypes[16]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1127,7 +1283,7 @@ func (x *TunnelFrame) String() string {
 func (*TunnelFrame) ProtoMessage() {}
 
 func (x *TunnelFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_api_srp_v1_relay_proto_msgTypes[16]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1140,7 +1296,7 @@ func (x *TunnelFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TunnelFrame.ProtoReflect.Descriptor instead.
 func (*TunnelFrame) Descriptor() ([]byte, []int) {
-	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{16}
+	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *TunnelFrame) GetPayload() isTunnelFrame_Payload {
@@ -1237,7 +1393,7 @@ type CloseSessionRequest struct {
 
 func (x *CloseSessionRequest) Reset() {
 	*x = CloseSessionRequest{}
-	mi := &file_api_srp_v1_relay_proto_msgTypes[17]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1249,7 +1405,7 @@ func (x *CloseSessionRequest) String() string {
 func (*CloseSessionRequest) ProtoMessage() {}
 
 func (x *CloseSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_srp_v1_relay_proto_msgTypes[17]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1262,7 +1418,7 @@ func (x *CloseSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseSessionRequest.ProtoReflect.Descriptor instead.
 func (*CloseSessionRequest) Descriptor() ([]byte, []int) {
-	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{17}
+	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{18}
 }
 
 type CloseSessionResponse struct {
@@ -1273,7 +1429,7 @@ type CloseSessionResponse struct {
 
 func (x *CloseSessionResponse) Reset() {
 	*x = CloseSessionResponse{}
-	mi := &file_api_srp_v1_relay_proto_msgTypes[18]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1285,7 +1441,7 @@ func (x *CloseSessionResponse) String() string {
 func (*CloseSessionResponse) ProtoMessage() {}
 
 func (x *CloseSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_srp_v1_relay_proto_msgTypes[18]
+	mi := &file_api_srp_v1_relay_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1298,7 +1454,7 @@ func (x *CloseSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseSessionResponse.ProtoReflect.Descriptor instead.
 func (*CloseSessionResponse) Descriptor() ([]byte, []int) {
-	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{18}
+	return file_api_srp_v1_relay_proto_rawDescGZIP(), []int{19}
 }
 
 var File_api_srp_v1_relay_proto protoreflect.FileDescriptor
@@ -1310,45 +1466,60 @@ const file_api_srp_v1_relay_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12,\n" +
 	"\bprotocol\x18\x02 \x01(\x0e2\x10.srp.v1.ProtocolR\bprotocol\x12!\n" +
 	"\fbind_address\x18\x03 \x01(\tR\vbindAddress\x12%\n" +
-	"\x0etarget_address\x18\x04 \x01(\tR\rtargetAddress\"\xd3\x01\n" +
+	"\x0etarget_address\x18\x04 \x01(\tR\rtargetAddress\"\x8d\x02\n" +
 	"\fSessionState\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12&\n" +
 	"\x0fcreated_at_unix\x18\x02 \x01(\x03R\rcreatedAtUnix\x12&\n" +
 	"\x0fexpires_at_unix\x18\x03 \x01(\x03R\rexpiresAtUnix\x12%\n" +
 	"\x06routes\x18\x04 \x03(\v2\r.srp.v1.RouteR\x06routes\x12-\n" +
-	"\x12listener_connected\x18\x05 \x01(\bR\x11listenerConnected\"h\n" +
+	"\x12listener_connected\x18\x05 \x01(\bR\x11listenerConnected\x128\n" +
+	"\x18activation_deadline_unix\x18\x06 \x01(\x03R\x16activationDeadlineUnix\"h\n" +
 	"\x14CreateSessionRequest\x12%\n" +
 	"\x06routes\x18\x01 \x03(\v2\r.srp.v1.RouteR\x06routes\x12)\n" +
 	"\x10lifetime_seconds\x18\x02 \x01(\x03R\x0flifetimeSeconds\"n\n" +
 	"\x15CreateSessionResponse\x12%\n" +
 	"\x0econnection_key\x18\x01 \x01(\tR\rconnectionKey\x12.\n" +
-	"\asession\x18\x02 \x01(\v2\x14.srp.v1.SessionStateR\asession\"0\n" +
+	"\asession\x18\x02 \x01(\v2\x14.srp.v1.SessionStateR\asession\"W\n" +
 	"\rListenRequest\x12\x1f\n" +
 	"\vlistener_id\x18\x01 \x01(\tR\n" +
-	"listenerId\"t\n" +
+	"listenerId\x12%\n" +
+	"\x0eclient_version\x18\x02 \x01(\tR\rclientVersion\"t\n" +
 	"\rTunnelRequest\x12\x1b\n" +
 	"\ttunnel_id\x18\x01 \x01(\tR\btunnelId\x12#\n" +
 	"\x05route\x18\x02 \x01(\v2\r.srp.v1.RouteR\x05route\x12!\n" +
-	"\fconnector_id\x18\x03 \x01(\tR\vconnectorId\"{\n" +
+	"\fconnector_id\x18\x03 \x01(\tR\vconnectorId\"\xb3\x01\n" +
 	"\rListenerEvent\x120\n" +
 	"\asession\x18\x01 \x01(\v2\x14.srp.v1.SessionStateH\x00R\asession\x12/\n" +
-	"\x06tunnel\x18\x02 \x01(\v2\x15.srp.v1.TunnelRequestH\x00R\x06tunnelB\a\n" +
-	"\x05event\"3\n" +
+	"\x06tunnel\x18\x02 \x01(\v2\x15.srp.v1.TunnelRequestH\x00R\x06tunnel\x126\n" +
+	"\tconnector\x18\x03 \x01(\v2\x16.srp.v1.ConnectorStateH\x00R\tconnectorB\a\n" +
+	"\x05event\"\xe5\x01\n" +
+	"\x0eConnectorState\x12!\n" +
+	"\fconnector_id\x18\x01 \x01(\tR\vconnectorId\x12\x1f\n" +
+	"\vobserved_ip\x18\x02 \x01(\tR\n" +
+	"observedIp\x12*\n" +
+	"\x11connected_at_unix\x18\x03 \x01(\x03R\x0fconnectedAtUnix\x12\x1c\n" +
+	"\tconnected\x18\x04 \x01(\bR\tconnected\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x05 \x01(\x04R\n" +
+	"generation\x12%\n" +
+	"\x0eclient_version\x18\x06 \x01(\tR\rclientVersion\"Z\n" +
 	"\x0eConnectRequest\x12!\n" +
-	"\fconnector_id\x18\x01 \x01(\tR\vconnectorId\"-\n" +
+	"\fconnector_id\x18\x01 \x01(\tR\vconnectorId\x12%\n" +
+	"\x0eclient_version\x18\x02 \x01(\tR\rclientVersion\"-\n" +
 	"\rListenerState\x12\x1c\n" +
 	"\tconnected\x18\x01 \x01(\bR\tconnected\"~\n" +
 	"\fConnectEvent\x120\n" +
 	"\asession\x18\x01 \x01(\v2\x14.srp.v1.SessionStateH\x00R\asession\x123\n" +
 	"\blistener\x18\x02 \x01(\v2\x15.srp.v1.ListenerStateH\x00R\blistenerB\a\n" +
 	"\x05event\"\x0f\n" +
-	"\rStatusRequest\"l\n" +
+	"\rStatusRequest\"\x93\x01\n" +
 	"\rConnectorInfo\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vobserved_ip\x18\x02 \x01(\tR\n" +
 	"observedIp\x12*\n" +
-	"\x11connected_at_unix\x18\x03 \x01(\x03R\x0fconnectedAtUnix\"\xe0\x03\n" +
+	"\x11connected_at_unix\x18\x03 \x01(\x03R\x0fconnectedAtUnix\x12%\n" +
+	"\x0eclient_version\x18\x04 \x01(\tR\rclientVersion\"\xdf\x04\n" +
 	"\x0eStatusResponse\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12&\n" +
@@ -1364,7 +1535,11 @@ const file_api_srp_v1_relay_proto_rawDesc = "" +
 	"\rtotal_tunnels\x18\t \x01(\x04R\ftotalTunnels\x12&\n" +
 	"\x0fbytes_to_target\x18\n" +
 	" \x01(\x04R\rbytesToTarget\x12,\n" +
-	"\x12bytes_to_connector\x18\v \x01(\x04R\x10bytesToConnector\"\x89\x01\n" +
+	"\x12bytes_to_connector\x18\v \x01(\x04R\x10bytesToConnector\x12\x1f\n" +
+	"\vbytes_total\x18\f \x01(\x04R\n" +
+	"bytesTotal\x121\n" +
+	"\x15max_bytes_per_session\x18\r \x01(\x04R\x12maxBytesPerSession\x12)\n" +
+	"\x10listener_version\x18\x0e \x01(\tR\x0flistenerVersion\"\x89\x01\n" +
 	"\n" +
 	"TunnelOpen\x12&\n" +
 	"\x04role\x18\x01 \x01(\x0e2\x12.srp.v1.TunnelRoleR\x04role\x12\x1b\n" +
@@ -1415,7 +1590,7 @@ func file_api_srp_v1_relay_proto_rawDescGZIP() []byte {
 }
 
 var file_api_srp_v1_relay_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_api_srp_v1_relay_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
+var file_api_srp_v1_relay_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_api_srp_v1_relay_proto_goTypes = []any{
 	(Protocol)(0),                 // 0: srp.v1.Protocol
 	(TunnelRole)(0),               // 1: srp.v1.TunnelRole
@@ -1426,18 +1601,19 @@ var file_api_srp_v1_relay_proto_goTypes = []any{
 	(*ListenRequest)(nil),         // 6: srp.v1.ListenRequest
 	(*TunnelRequest)(nil),         // 7: srp.v1.TunnelRequest
 	(*ListenerEvent)(nil),         // 8: srp.v1.ListenerEvent
-	(*ConnectRequest)(nil),        // 9: srp.v1.ConnectRequest
-	(*ListenerState)(nil),         // 10: srp.v1.ListenerState
-	(*ConnectEvent)(nil),          // 11: srp.v1.ConnectEvent
-	(*StatusRequest)(nil),         // 12: srp.v1.StatusRequest
-	(*ConnectorInfo)(nil),         // 13: srp.v1.ConnectorInfo
-	(*StatusResponse)(nil),        // 14: srp.v1.StatusResponse
-	(*TunnelOpen)(nil),            // 15: srp.v1.TunnelOpen
-	(*TunnelReady)(nil),           // 16: srp.v1.TunnelReady
-	(*TunnelError)(nil),           // 17: srp.v1.TunnelError
-	(*TunnelFrame)(nil),           // 18: srp.v1.TunnelFrame
-	(*CloseSessionRequest)(nil),   // 19: srp.v1.CloseSessionRequest
-	(*CloseSessionResponse)(nil),  // 20: srp.v1.CloseSessionResponse
+	(*ConnectorState)(nil),        // 9: srp.v1.ConnectorState
+	(*ConnectRequest)(nil),        // 10: srp.v1.ConnectRequest
+	(*ListenerState)(nil),         // 11: srp.v1.ListenerState
+	(*ConnectEvent)(nil),          // 12: srp.v1.ConnectEvent
+	(*StatusRequest)(nil),         // 13: srp.v1.StatusRequest
+	(*ConnectorInfo)(nil),         // 14: srp.v1.ConnectorInfo
+	(*StatusResponse)(nil),        // 15: srp.v1.StatusResponse
+	(*TunnelOpen)(nil),            // 16: srp.v1.TunnelOpen
+	(*TunnelReady)(nil),           // 17: srp.v1.TunnelReady
+	(*TunnelError)(nil),           // 18: srp.v1.TunnelError
+	(*TunnelFrame)(nil),           // 19: srp.v1.TunnelFrame
+	(*CloseSessionRequest)(nil),   // 20: srp.v1.CloseSessionRequest
+	(*CloseSessionResponse)(nil),  // 21: srp.v1.CloseSessionResponse
 }
 var file_api_srp_v1_relay_proto_depIdxs = []int32{
 	0,  // 0: srp.v1.Route.protocol:type_name -> srp.v1.Protocol
@@ -1447,31 +1623,32 @@ var file_api_srp_v1_relay_proto_depIdxs = []int32{
 	2,  // 4: srp.v1.TunnelRequest.route:type_name -> srp.v1.Route
 	3,  // 5: srp.v1.ListenerEvent.session:type_name -> srp.v1.SessionState
 	7,  // 6: srp.v1.ListenerEvent.tunnel:type_name -> srp.v1.TunnelRequest
-	3,  // 7: srp.v1.ConnectEvent.session:type_name -> srp.v1.SessionState
-	10, // 8: srp.v1.ConnectEvent.listener:type_name -> srp.v1.ListenerState
-	2,  // 9: srp.v1.StatusResponse.routes:type_name -> srp.v1.Route
-	13, // 10: srp.v1.StatusResponse.connectors:type_name -> srp.v1.ConnectorInfo
-	1,  // 11: srp.v1.TunnelOpen.role:type_name -> srp.v1.TunnelRole
-	15, // 12: srp.v1.TunnelFrame.open:type_name -> srp.v1.TunnelOpen
-	16, // 13: srp.v1.TunnelFrame.ready:type_name -> srp.v1.TunnelReady
-	17, // 14: srp.v1.TunnelFrame.error:type_name -> srp.v1.TunnelError
-	4,  // 15: srp.v1.Relay.CreateSession:input_type -> srp.v1.CreateSessionRequest
-	6,  // 16: srp.v1.Relay.Listen:input_type -> srp.v1.ListenRequest
-	9,  // 17: srp.v1.Relay.Connect:input_type -> srp.v1.ConnectRequest
-	12, // 18: srp.v1.Relay.Status:input_type -> srp.v1.StatusRequest
-	18, // 19: srp.v1.Relay.Tunnel:input_type -> srp.v1.TunnelFrame
-	19, // 20: srp.v1.Relay.CloseSession:input_type -> srp.v1.CloseSessionRequest
-	5,  // 21: srp.v1.Relay.CreateSession:output_type -> srp.v1.CreateSessionResponse
-	8,  // 22: srp.v1.Relay.Listen:output_type -> srp.v1.ListenerEvent
-	11, // 23: srp.v1.Relay.Connect:output_type -> srp.v1.ConnectEvent
-	14, // 24: srp.v1.Relay.Status:output_type -> srp.v1.StatusResponse
-	18, // 25: srp.v1.Relay.Tunnel:output_type -> srp.v1.TunnelFrame
-	20, // 26: srp.v1.Relay.CloseSession:output_type -> srp.v1.CloseSessionResponse
-	21, // [21:27] is the sub-list for method output_type
-	15, // [15:21] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	9,  // 7: srp.v1.ListenerEvent.connector:type_name -> srp.v1.ConnectorState
+	3,  // 8: srp.v1.ConnectEvent.session:type_name -> srp.v1.SessionState
+	11, // 9: srp.v1.ConnectEvent.listener:type_name -> srp.v1.ListenerState
+	2,  // 10: srp.v1.StatusResponse.routes:type_name -> srp.v1.Route
+	14, // 11: srp.v1.StatusResponse.connectors:type_name -> srp.v1.ConnectorInfo
+	1,  // 12: srp.v1.TunnelOpen.role:type_name -> srp.v1.TunnelRole
+	16, // 13: srp.v1.TunnelFrame.open:type_name -> srp.v1.TunnelOpen
+	17, // 14: srp.v1.TunnelFrame.ready:type_name -> srp.v1.TunnelReady
+	18, // 15: srp.v1.TunnelFrame.error:type_name -> srp.v1.TunnelError
+	4,  // 16: srp.v1.Relay.CreateSession:input_type -> srp.v1.CreateSessionRequest
+	6,  // 17: srp.v1.Relay.Listen:input_type -> srp.v1.ListenRequest
+	10, // 18: srp.v1.Relay.Connect:input_type -> srp.v1.ConnectRequest
+	13, // 19: srp.v1.Relay.Status:input_type -> srp.v1.StatusRequest
+	19, // 20: srp.v1.Relay.Tunnel:input_type -> srp.v1.TunnelFrame
+	20, // 21: srp.v1.Relay.CloseSession:input_type -> srp.v1.CloseSessionRequest
+	5,  // 22: srp.v1.Relay.CreateSession:output_type -> srp.v1.CreateSessionResponse
+	8,  // 23: srp.v1.Relay.Listen:output_type -> srp.v1.ListenerEvent
+	12, // 24: srp.v1.Relay.Connect:output_type -> srp.v1.ConnectEvent
+	15, // 25: srp.v1.Relay.Status:output_type -> srp.v1.StatusResponse
+	19, // 26: srp.v1.Relay.Tunnel:output_type -> srp.v1.TunnelFrame
+	21, // 27: srp.v1.Relay.CloseSession:output_type -> srp.v1.CloseSessionResponse
+	22, // [22:28] is the sub-list for method output_type
+	16, // [16:22] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_api_srp_v1_relay_proto_init() }
@@ -1482,12 +1659,13 @@ func file_api_srp_v1_relay_proto_init() {
 	file_api_srp_v1_relay_proto_msgTypes[6].OneofWrappers = []any{
 		(*ListenerEvent_Session)(nil),
 		(*ListenerEvent_Tunnel)(nil),
+		(*ListenerEvent_Connector)(nil),
 	}
-	file_api_srp_v1_relay_proto_msgTypes[9].OneofWrappers = []any{
+	file_api_srp_v1_relay_proto_msgTypes[10].OneofWrappers = []any{
 		(*ConnectEvent_Session)(nil),
 		(*ConnectEvent_Listener)(nil),
 	}
-	file_api_srp_v1_relay_proto_msgTypes[16].OneofWrappers = []any{
+	file_api_srp_v1_relay_proto_msgTypes[17].OneofWrappers = []any{
 		(*TunnelFrame_Open)(nil),
 		(*TunnelFrame_Ready)(nil),
 		(*TunnelFrame_Data)(nil),
@@ -1500,7 +1678,7 @@ func file_api_srp_v1_relay_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_srp_v1_relay_proto_rawDesc), len(file_api_srp_v1_relay_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   19,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

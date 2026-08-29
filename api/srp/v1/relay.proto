@@ -23,6 +23,7 @@ message SessionState {
   int64 expires_at_unix = 3;
   repeated Route routes = 4;
   bool listener_connected = 5;
+  int64 activation_deadline_unix = 6;
 }
 
 message CreateSessionRequest {
@@ -37,6 +38,7 @@ message CreateSessionResponse {
 
 message ListenRequest {
   string listener_id = 1;
+  string client_version = 2;
 }
 
 message TunnelRequest {
@@ -49,11 +51,22 @@ message ListenerEvent {
   oneof event {
     SessionState session = 1;
     TunnelRequest tunnel = 2;
+    ConnectorState connector = 3;
   }
+}
+
+message ConnectorState {
+  string connector_id = 1;
+  string observed_ip = 2;
+  int64 connected_at_unix = 3;
+  bool connected = 4;
+  uint64 generation = 5;
+  string client_version = 6;
 }
 
 message ConnectRequest {
   string connector_id = 1;
+  string client_version = 2;
 }
 
 message ListenerState {
@@ -73,6 +86,7 @@ message ConnectorInfo {
   string id = 1;
   string observed_ip = 2;
   int64 connected_at_unix = 3;
+  string client_version = 4;
 }
 
 message StatusResponse {
@@ -87,6 +101,9 @@ message StatusResponse {
   uint64 total_tunnels = 9;
   uint64 bytes_to_target = 10;
   uint64 bytes_to_connector = 11;
+  uint64 bytes_total = 12;
+  uint64 max_bytes_per_session = 13;
+  string listener_version = 14;
 }
 
 enum TunnelRole {

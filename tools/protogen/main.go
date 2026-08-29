@@ -2,6 +2,8 @@ package main
 
 import (
 	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +21,13 @@ const (
 	protocGenGoVersion   = "v1.36.12"
 	protocGenGRPCVersion = "v1.6.2"
 )
+
+var protocArchiveSHA256 = map[string]string{
+	"linux-aarch_64":       "4a00ec5e256d20a3deadd9e77d56da0ac04c72367c3c959f6d08e110a368400a",
+	"linux-x86_64":         "bc8211ce760bd43ee21ddc145d6d9dbaeeabae205267a79d9054a240e367d4b4",
+	"osx-universal_binary": "c4d0f49ab3b0778eaef0c20871d21547d5fc982a1d6f1571d33ec2754ef180b6",
+	"win64":                "510fb2369a4720adb457783768c5e1481a0e1137d9e7694478dfe9b8fe445dc1",
+}
 
 func main() {
 	if err := run(); err != nil {
@@ -48,13 +57,21 @@ func run() error {
 
 	protocPath := filepath.Join(protocDirectory, "bin", executableName("protoc"))
 	if _, err := os.Stat(protocPath); errors.Is(err, os.ErrNotExist) {
+		expectedSHA256, ok := protocArchiveSHA256[platform]
+		if !ok {
+			return fmt.Errorf("no SHA-256 is pinned for protoc platform %s", platform)
+		}
 		archiveName := fmt.Sprintf("protoc-%s-%s.zip", protocVersion, platform)
 		archivePath := filepath.Join(toolsDirectory, archiveName)
 		if _, statErr := os.Stat(archivePath); errors.Is(statErr, os.ErrNotExist) {
 			uri := fmt.Sprintf("https://github.com/protocolbuffers/protobuf/releases/download/v%s/%s", protocVersion, archiveName)
-			if err := download(uri, archivePath); err != nil {
+			if err := download(uri, archivePath, expectedSHA256); err != nil {
 				return err
 			}
+		} else if statErr != nil {
+			return statErr
+		} else if err := verifyFileSHA256(archivePath, expectedSHA256); err != nil {
+			return err
 		}
 		if err := extractZip(archivePath, protocDirectory); err != nil {
 			return err
@@ -119,7 +136,7 @@ func installPlugin(directory, module string) error {
 	return nil
 }
 
-func download(uri, destination string) error {
+func download(uri, destination, expectedSHA256 string) error {
 	client := &http.Client{Timeout: 2 * time.Minute}
 	response, err := client.Get(uri)
 	if err != nil {
@@ -134,7 +151,8 @@ func download(uri, destination string) error {
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(file, response.Body)
+	hash := sha256.New()
+	_, copyErr := io.Copy(io.MultiWriter(file, hash), response.Body)
 	closeErr := file.Close()
 	if copyErr != nil {
 		_ = os.Remove(temporary)
@@ -144,7 +162,29 @@ func download(uri, destination string) error {
 		_ = os.Remove(temporary)
 		return closeErr
 	}
+	actualSHA256 := hex.EncodeToString(hash.Sum(nil))
+	if actualSHA256 != expectedSHA256 {
+		_ = os.Remove(temporary)
+		return fmt.Errorf("download %s: SHA-256 %s does not match pinned %s", uri, actualSHA256, expectedSHA256)
+	}
 	return os.Rename(temporary, destination)
+}
+
+func verifyFileSHA256(path, expected string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return err
+	}
+	actual := hex.EncodeToString(hash.Sum(nil))
+	if actual != expected {
+		return fmt.Errorf("verify %s: SHA-256 %s does not match pinned %s", path, actual, expected)
+	}
+	return nil
 }
 
 func extractZip(archivePath, destination string) error {

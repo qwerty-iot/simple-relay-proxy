@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,10 +19,10 @@ func TestManagementLookupAndSecurityHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.AttachListener(session, "listener", "192.0.2.10"); err != nil {
+	if _, err := manager.AttachListener(session, "listener", "192.0.2.10", "v1.2.3"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.AttachConnector(session, "connector", "192.0.2.20"); err != nil {
+	if _, err := manager.AttachConnector(session, "connector", "192.0.2.20", "v1.2.4"); err != nil {
 		t.Fatal(err)
 	}
 	var ready atomic.Bool
@@ -37,7 +38,11 @@ func TestManagementLookupAndSecurityHeaders(t *testing.T) {
 		t.Fatalf("lookup status = %d, body = %s", response.Code, response.Body.String())
 	}
 	body := response.Body.String()
-	for _, expected := range []string{session.ID(), "192.0.2.10", "192.0.2.20", "127.0.0.1:9443"} {
+	for _, expected := range []string{
+		session.ID(), "192.0.2.10", "192.0.2.20", "127.0.0.1:9443",
+		"v1.2.3", "v1.2.4", "Active agents", "/assets/srp-logo-light.png",
+		"/assets/srp-logo-dark.png", "srp-server", "dev (commit unknown, built unknown)",
+	} {
 		if !strings.Contains(body, expected) {
 			t.Fatalf("lookup body does not contain %q", expected)
 		}
@@ -45,8 +50,21 @@ func TestManagementLookupAndSecurityHeaders(t *testing.T) {
 	if strings.Contains(body, secret) {
 		t.Fatal("management response echoed the Connection Key")
 	}
-	if response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("Content-Security-Policy") == "" {
+	if response.Header().Get("Cache-Control") != "no-store" ||
+		!strings.Contains(response.Header().Get("Content-Security-Policy"), "img-src 'self'") {
 		t.Fatalf("missing security headers: %#v", response.Header())
+	}
+	for _, path := range []string{"/assets/srp-logo-light.png", "/assets/srp-logo-dark.png"} {
+		assetRequest := httptest.NewRequest(http.MethodGet, path, nil)
+		assetResponse := httptest.NewRecorder()
+		handler.ServeHTTP(assetResponse, assetRequest)
+		if assetResponse.Code != http.StatusOK || assetResponse.Header().Get("Content-Type") != "image/png" ||
+			!bytes.HasPrefix(assetResponse.Body.Bytes(), []byte("\x89PNG\r\n\x1a\n")) {
+			t.Fatalf("GET %s response = %d %q", path, assetResponse.Code, assetResponse.Header().Get("Content-Type"))
+		}
+		if assetResponse.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("GET %s missing no-store header", path)
+		}
 	}
 
 	invalid := httptest.NewRequest(http.MethodPost, "/lookup", strings.NewReader("secret=not-valid"))

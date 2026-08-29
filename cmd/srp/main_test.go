@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	srpv1 "github.com/qwerty-iot/simple-relay-proxy/api/srp/v1"
 	clientconfig "github.com/qwerty-iot/simple-relay-proxy/internal/config"
 )
 
@@ -107,5 +109,30 @@ func TestVersionAndHelp(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "srp listen") {
 		t.Fatalf("help output = %q", output.String())
+	}
+}
+
+func TestPrintStatusIncludesAgentVersions(t *testing.T) {
+	t.Parallel()
+	var output bytes.Buffer
+	printStatus(&output, &srpv1.StatusResponse{
+		SessionId:         "session-test",
+		CreatedAtUnix:     time.Now().Add(-time.Minute).Unix(),
+		ExpiresAtUnix:     time.Now().Add(time.Hour).Unix(),
+		ListenerConnected: true,
+		ListenerVersion:   "v1.2.3",
+		Connectors: []*srpv1.ConnectorInfo{{
+			Id: "connector-test", ObservedIp: "192.0.2.20",
+			ConnectedAtUnix: time.Now().Unix(), ClientVersion: "v1.2.4",
+		}},
+	})
+	text := output.String()
+	for _, expected := range []string{
+		"Listener: connected (version v1.2.3)",
+		"connector-test version v1.2.4 from 192.0.2.20",
+	} {
+		if !strings.Contains(text, expected) {
+			t.Fatalf("status output does not contain %q: %q", expected, text)
+		}
 	}
 }
